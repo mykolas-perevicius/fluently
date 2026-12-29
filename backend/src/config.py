@@ -13,6 +13,14 @@ LLM_API_KEY: str = os.getenv("LLM_API_KEY", "ollama")
 LLM_MODEL: str = os.getenv("LLM_MODEL", "translategemma:12b")
 LLM_MODEL_VISION: str = os.getenv("LLM_MODEL_VISION", "translategemma:27b")
 
+# The scan for personal data sends the original text to the model. That is refused
+# if LLM_BASE_URL is another computer, unless this is set.
+ALLOW_REMOTE_SCAN: bool = os.getenv("ALLOW_REMOTE_SCAN", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+
 # ── OCR / Tesseract ──────────────────────────────────────────────────
 TESSERACT_CMD: str = os.getenv("TESSERACT_CMD", "")
 

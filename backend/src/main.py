@@ -6,12 +6,12 @@ import fasttext
 import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from openai import AsyncOpenAI
 
 import config
 import errors
 from dependencies import AppState, State
 from routers import health, pii, translate
+from utils.llm import create_client, is_on_this_computer
 
 logger = logging.getLogger("fluently")
 
@@ -71,11 +71,8 @@ def _can_load_model(model_size_gb: float, system_memory_gb: float) -> bool:
 
 @asynccontextmanager
 async def main(_app: FastAPI):
-    translation_model = AsyncOpenAI(
-        base_url=config.LLM_BASE_URL,
-        api_key=config.LLM_API_KEY,
-        max_retries=0,
-    )
+    translation_model = create_client(config.LLM_BASE_URL, config.LLM_API_KEY)
+    use_proxy = not is_on_this_computer(config.LLM_BASE_URL)
 
     lid_model = fasttext.load_model(config.FASTTEXT_MODEL_PATH)
 
@@ -86,7 +83,7 @@ async def main(_app: FastAPI):
     system_mem = _get_system_memory_gb()
     logger.info(f"System memory: {system_mem:.1f} GB")
 
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(trust_env=use_proxy) as client:
         # Preloading only saves the first request some time, so don't let a slow
         # or missing Ollama stop the API from starting
         try:
@@ -151,7 +148,7 @@ async def main(_app: FastAPI):
 
     # ── Graceful shutdown: unload models from RAM, keep cached on disk ──
     logger.info("Shutting down: unloading models from memory...")
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(trust_env=use_proxy) as client:
         for model in loaded_models:
             try:
                 await client.post(
@@ -193,7 +190,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Text-Type"],
+    expose_headers=["X-Text-Type", "X-Detected-Language"],
 )
 
 

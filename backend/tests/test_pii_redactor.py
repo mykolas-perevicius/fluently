@@ -129,7 +129,7 @@ class TestSyntheticStrategy:
         text = "Data: some_weird_pii"
         entity = _entity("UNKNOWN_TYPE", "some_weird_pii", 6, 20)
         result = redact_text(text, [entity], RedactionStrategy.SYNTHETIC)
-        assert "[UNKNOWN_TYPE]" in result
+        assert "[UNKNOWN]" in result
 
     def test_all_known_types_have_synthetic_data(self):
         """Every type in _SYNTHETIC_DATA should produce a replacement."""
@@ -181,11 +181,11 @@ class TestMultipleEntities:
         """Entities immediately next to each other."""
         text = "AB"
         entities = [
-            _entity("X", "A", 0, 1),
-            _entity("Y", "B", 1, 2),
+            _entity("SSN", "A", 0, 1),
+            _entity("PHONE", "B", 1, 2),
         ]
         result = redact_text(text, entities, RedactionStrategy.MASK)
-        assert result == "[X][Y]"
+        assert result == "[SSN][PHONE]"
 
 
 # ── Empty entity list ─────────────────────────────────────────────────

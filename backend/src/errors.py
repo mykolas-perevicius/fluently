@@ -14,6 +14,8 @@ from fastapi.responses import JSONResponse
 from openai import APIConnectionError, APIError, APIStatusError
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from utils.llm import IncompleteAnswerError
+
 logger = logging.getLogger("fluently")
 
 
@@ -33,6 +35,11 @@ def explain_model_error(exc: Exception) -> tuple[int, str]:
         return status.HTTP_502_BAD_GATEWAY, (
             "The translation model isn't installed. "
             "Download it with `ollama pull`, then try again."
+        )
+    if isinstance(exc, IncompleteAnswerError):
+        return status.HTTP_502_BAD_GATEWAY, (
+            "The model stopped before the end, so part of the translation is "
+            "missing. Try a shorter text."
         )
     return (
         status.HTTP_502_BAD_GATEWAY,
@@ -104,5 +111,6 @@ class _UnexpectedErrors:
 
 def install(app: FastAPI) -> None:
     app.add_exception_handler(APIError, _model_failed)
+    app.add_exception_handler(IncompleteAnswerError, _model_failed)
     app.add_exception_handler(RequestValidationError, _invalid_request)
     app.add_middleware(_UnexpectedErrors)

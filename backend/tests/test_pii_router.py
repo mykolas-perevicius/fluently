@@ -187,6 +187,22 @@ class TestModelAddress:
         response = await client.post("/pii/detect", json={"text": "Ann Lee called."})
         mock_state.translation_model.responses.create.assert_not_called()
         assert response.status_code == 403
+        assert "ALLOW_REMOTE_SCAN" in response.json()["detail"]
+        status = await client.get("/pii/status")
+        assert status.json() == {"model_is_local": False, "scan_allowed": False}
+
+    async def test_remote_model_can_be_allowed(self, client, mock_state, monkeypatch):
+        monkeypatch.setattr(config, "LLM_BASE_URL", "http://gpu.example.com:11434/v1/")
+        monkeypatch.setattr(config, "ALLOW_REMOTE_SCAN", True)
+        response = await client.post("/pii/detect", json={"text": "Ann Lee called."})
+        assert response.status_code == 200
+        mock_state.translation_model.responses.create.assert_called_once()
+        status = await client.get("/pii/status")
+        assert status.json() == {"model_is_local": False, "scan_allowed": True}
+
+    async def test_default_address_is_this_computer(self, client):
+        status = await client.get("/pii/status")
+        assert status.json() == {"model_is_local": True, "scan_allowed": True}
 
 
 # ── POST /pii/redact ─────────────────────────────────────────────────
@@ -291,6 +307,26 @@ class TestPIIRedact:
         data = response.json()
         assert data["redacted_text"] == "A [EMAIL] B [SSN] C"
         assert data["redaction_count"] == 2
+
+    @pytest.mark.parametrize("start, end", [(8, 25), (0, 17), (-17, 24), (90, 107)])
+    async def test_findings_that_do_not_fit_the_text_are_refused(
+        self, client: AsyncClient, start, end
+    ):
+        """Replacing the wrong characters would leave the address readable."""
+        entity = {
+            "type": "EMAIL",
+            "value": "alice@example.com",
+            "start": start,
+            "end": end,
+            "confidence": 0.95,
+            "source": "regex",
+        }
+        response = await client.post(
+            "/pii/redact",
+            json={"text": "Email: alice@example.com", "entities": [entity]},
+        )
+        assert response.status_code == 422
+        assert "alice" not in response.text
 
     async def test_redact_empty_entities(self, client: AsyncClient):
         response = await client.post(

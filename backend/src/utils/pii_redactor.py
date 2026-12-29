@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from utils.pii_detector import PIIEntity, merge_overlapping
+from utils.pii_detector import PIIEntity, known_type, merge_overlapping
 
 
 class RedactionStrategy(StrEnum):
@@ -34,16 +34,19 @@ _SYNTHETIC_DATA: dict[str, str] = {
     "PASSPORT": "X00000000",
     "DRIVER_LICENSE": "D000-0000-0000",
     "BANK_ACCOUNT": "0000000000",
+    "ID_NUMBER": "000000000",
 }
 
 
 def _replacement(entity: PIIEntity, strategy: RedactionStrategy) -> str:
+    # Never the label as it came: it may hold the text it is meant to hide
+    label = known_type(entity.type)
     if strategy == RedactionStrategy.MASK:
-        return f"[{entity.type}]"
+        return f"[{label}]"
     elif strategy == RedactionStrategy.ASTERISK:
         return "*" * len(entity.value)
     else:  # SYNTHETIC
-        return _SYNTHETIC_DATA.get(entity.type, f"[{entity.type}]")
+        return _SYNTHETIC_DATA.get(label, f"[{label}]")
 
 
 def redact_text(
