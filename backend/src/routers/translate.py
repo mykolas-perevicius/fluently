@@ -18,7 +18,7 @@ from utils.format_renderers import render_latex, render_markdown, render_plainte
 from utils.image import ImageProcessor
 from utils.language import LANGUAGES, LanguageCode, detect_language
 from utils.ocr import extract_text_ocr_from_data_uri
-from utils.pdf_layout import DocumentLayout, extract_layout
+from utils.pdf_layout import extract_layout
 
 logger = logging.getLogger("fluently")
 
@@ -151,6 +151,7 @@ class ImageTranslationRequest(BaseModel):
     )  # Base64-encoded image data
 
     @field_validator("image", mode="before")
+    @classmethod
     def strip_header(cls, v: Any) -> str:
         if not isinstance(v, str):
             raise InvalidImageFormatError()
@@ -418,7 +419,9 @@ async def translate_document(
         source_code = LanguageCode(source_language_code)
     else:
         sample_texts = [b.text for b in layout.blocks[:5]]
-        source_code = detect_language(state.lid_model, sample_texts, default=default_language)
+        source_code = detect_language(
+            state.lid_model, sample_texts, default=default_language
+        )
 
     source_lang = LANGUAGES.get(LanguageCode(source_code))
     if not source_lang:

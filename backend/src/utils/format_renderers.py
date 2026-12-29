@@ -8,7 +8,6 @@ and produce plaintext, Markdown, or LaTeX output.
 from __future__ import annotations
 
 import re
-from itertools import groupby
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -123,7 +122,11 @@ def render_plaintext(blocks: list[LayoutBlock]) -> str:
                 lines.append("")
                 for ri, row in enumerate(rows):
                     cells = [
-                        cell.text.ljust(col_widths[ci]) if ci < len(col_widths) else cell.text
+                        (
+                            cell.text.ljust(col_widths[ci])
+                            if ci < len(col_widths)
+                            else cell.text
+                        )
                         for ci, cell in enumerate(row)
                     ]
                     # Pad missing columns
@@ -209,7 +212,9 @@ def render_markdown(blocks: list[LayoutBlock]) -> str:
                         cells.append("")
                     lines.append("| " + " | ".join(cells) + " |")
                     if ri == 0:
-                        lines.append("| " + " | ".join("---" for _ in range(num_cols)) + " |")
+                        lines.append(
+                            "| " + " | ".join("---" for _ in range(num_cols)) + " |"
+                        )
                 lines.append("")
             continue
 

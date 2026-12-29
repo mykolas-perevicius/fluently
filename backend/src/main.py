@@ -1,6 +1,6 @@
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import fasttext
 import httpx
@@ -17,19 +17,19 @@ logger = logging.getLogger("fluently")
 
 def _get_system_memory_gb() -> float:
     """Return total physical memory in GB."""
-    try:
+    with suppress(ValueError, OSError):
         if hasattr(os, "sysconf"):
             pages = os.sysconf("SC_PHYS_PAGES")
             page_size = os.sysconf("SC_PAGE_SIZE")
             if pages > 0 and page_size > 0:
                 return (pages * page_size) / (1024**3)
-    except (ValueError, OSError):
-        pass
     # Fallback: assume 8 GB (conservative)
     return 8.0
 
 
-async def _get_model_size_gb(client: httpx.AsyncClient, base_url: str, model: str) -> float:
+async def _get_model_size_gb(
+    client: httpx.AsyncClient, base_url: str, model: str
+) -> float:
     """Query Ollama for a model's file size in GB. Returns 0 if model not found."""
     try:
         resp = await client.post(
@@ -93,7 +93,9 @@ async def main(_app: FastAPI):
         )
 
         # Check if vision model can fit in memory before loading
-        vision_size = await _get_model_size_gb(client, ollama_base, config.LLM_MODEL_VISION)
+        vision_size = await _get_model_size_gb(
+            client, ollama_base, config.LLM_MODEL_VISION
+        )
         logger.info(
             f"Vision model '{config.LLM_MODEL_VISION}': "
             f"{vision_size:.1f} GB (system has {system_mem:.1f} GB)"
@@ -107,13 +109,19 @@ async def main(_app: FastAPI):
                     timeout=180,
                 )
                 vision_model_available = True
-                logger.info(f"Vision model '{config.LLM_MODEL_VISION}' loaded successfully")
+                logger.info(
+                    f"Vision model '{config.LLM_MODEL_VISION}' loaded successfully"
+                )
             except Exception:
                 logger.warning(
                     f"Vision model '{config.LLM_MODEL_VISION}' failed to load"
                 )
         else:
-            reason = "not installed" if vision_size <= 0 else f"too large for {system_mem:.1f} GB RAM"
+            reason = (
+                "not installed"
+                if vision_size <= 0
+                else f"too large for {system_mem:.1f} GB RAM"
+            )
             logger.info(
                 f"Skipping vision model '{config.LLM_MODEL_VISION}': {reason}. "
                 f"All images will use OCR + 12b pipeline."
@@ -144,7 +152,9 @@ async def main(_app: FastAPI):
                 )
                 logger.info(f"  Unloaded '{model}' from memory (cached on disk)")
             except Exception:
-                logger.warning(f"  Could not unload '{model}' (Ollama may already be stopped)")
+                logger.warning(
+                    f"  Could not unload '{model}' (Ollama may already be stopped)"
+                )
 
     await translation_model.close()
     logger.info("Shutdown complete.")

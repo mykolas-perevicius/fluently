@@ -8,7 +8,7 @@ from PDF files, preserving font metadata for downstream formatting.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import StrEnum
 
 import fitz  # PyMuPDF
@@ -48,6 +48,9 @@ class DocumentLayout:
 
 
 _LIST_PATTERN_PREFIXES = ("- ", "* ", "• ")
+
+# Blocks whose tops are this close (in points) count as one table row
+Y_TOLERANCE = 5.0
 
 
 def _is_list_item(text: str) -> bool:
@@ -96,8 +99,6 @@ def _detect_table_rows(
     blocks: list[dict], page_number: int, modal_size: float
 ) -> list[list[LayoutBlock]]:
     """Detect table rows using spatial heuristic: 3+ blocks at similar y-positions."""
-    Y_TOLERANCE = 5.0  # points
-
     # Group blocks by approximate y-position (top of bbox)
     y_groups: dict[float, list[dict]] = {}
     for block in blocks:

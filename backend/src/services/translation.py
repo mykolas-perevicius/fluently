@@ -10,7 +10,7 @@ import textwrap
 from openai import AsyncOpenAI
 
 import config
-from utils.language import LanguageCode, LANGUAGES
+from utils.language import LANGUAGES, LanguageCode
 
 
 class TranslationService:
