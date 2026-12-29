@@ -4,9 +4,10 @@ from contextlib import asynccontextmanager, suppress
 
 import fasttext
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from openai import AsyncOpenAI
+from fastapi.responses import JSONResponse
+from openai import APIConnectionError, AsyncOpenAI
 
 import config
 from dependencies import AppState, State
@@ -188,6 +189,20 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["X-Text-Type"],
 )
+
+
+@app.exception_handler(APIConnectionError)
+async def model_unreachable(_: Request, exc: APIConnectionError) -> JSONResponse:
+    """Any endpoint that needs the model ends up here when it's down or too slow."""
+    logger.error("Can't reach the model at %s: %s", config.LLM_BASE_URL, exc)
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={
+            "detail": "The translation model isn't responding. "
+            "Check that Ollama is running, then try again."
+        },
+    )
+
 
 app.include_router(health.router)
 app.include_router(translate.router)

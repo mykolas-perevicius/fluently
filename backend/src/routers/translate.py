@@ -69,6 +69,7 @@ class TranslationRequest(BaseModel):
         },
         400: {"description": "Unsupported source or target language code."},
         500: {"description": "Internal server error during translation."},
+        503: {"description": "The translation model can't be reached."},
     },
 )
 async def translate(
@@ -188,6 +189,7 @@ class ImageTranslationRequest(BaseModel):
         400: {"description": "Unsupported source or target language code."},
         422: {"description": "Invalid image format or encoding."},
         500: {"description": "Internal server error during processing."},
+        503: {"description": "The translation model can't be reached."},
     },
 )
 async def translate_image(
@@ -230,8 +232,8 @@ async def translate_image(
     # If vision model is NOT available, skip classification entirely
     # and always use OCR + 12b pipeline
     if not state.vision_model_available:
-        extracted_text = extract_text_ocr_from_data_uri(
-            image_data_uri, lang=str(source_code)
+        extracted_text = await asyncio.to_thread(
+            extract_text_ocr_from_data_uri, image_data_uri, lang=str(source_code)
         )
 
         if not extracted_text.strip():
@@ -287,8 +289,8 @@ async def translate_image(
 
     if text_type in (TextType.PRINTED, TextType.MIXED):
         # Printed/Mixed pipeline: Tesseract OCR → 12b text translation
-        extracted_text = extract_text_ocr_from_data_uri(
-            image_data_uri, lang=str(source_code)
+        extracted_text = await asyncio.to_thread(
+            extract_text_ocr_from_data_uri, image_data_uri, lang=str(source_code)
         )
 
         if not extracted_text.strip():
@@ -380,6 +382,7 @@ class DocumentTranslationResponse(BaseModel):
     responses={
         400: {"description": "Invalid file type, file too large, or too many pages."},
         500: {"description": "Internal server error during processing."},
+        503: {"description": "The translation model can't be reached."},
     },
 )
 async def translate_document(

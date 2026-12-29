@@ -8,6 +8,7 @@ model, so no external services are required.
 import base64
 import io
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -15,14 +16,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import httpx
+import openai
 import pytest
+import pytesseract
 from fastapi import HTTPException
 from PIL import Image
 from pydantic import ValidationError
 
 import main
+from dependencies import get_state
 from routers import translate as router
 from utils.language import LanguageCode, detect_language
+from utils.ocr import extract_text_ocr
 from utils.pdf_layout import BlockType, DocumentLayout, LayoutBlock, TextSpan
 
 
@@ -163,6 +168,79 @@ class TestImage:
         with Image.open(io.BytesIO(base64.b64decode(data))) as img:
             assert header == f"data:image/{img.format.lower()}"
             assert max(img.size) <= 1024
+
+    async def test_ocr_runs_off_the_event_loop(self, state):
+        threads = []
+
+        def ocr(uri, lang):
+            threads.append(threading.current_thread())
+            return "Bonjour"
+
+        body = router.ImageTranslationRequest(
+            image=_data_uri(Image.new("RGB", (20, 10)), "PNG"),
+            sourceLanguageCode="fr",
+            targetLanguageCode="es",
+        )
+        with (
+            patch.object(router, "extract_text_ocr_from_data_uri", ocr),
+            patch.object(
+                router, "classify_text_type", return_value=router.TextType.PRINTED
+            ),
+        ):
+            for state.vision_model_available in (False, True):
+                await router.translate_image(body, state, LanguageCode.en)
+
+        assert len(threads) == 2
+        assert threading.current_thread() not in threads
+
+
+class TestOCR:
+    PNG = base64.b64decode(
+        _data_uri(Image.new("RGB", (20, 10)), "PNG").split("base64,")[1]
+    )
+
+    def test_missing_language_falls_back_to_english(self):
+        used = []
+
+        def image_to_string(img, lang):
+            used.append(lang)
+            if lang != "eng":
+                raise pytesseract.TesseractError(1, f"Failed loading language '{lang}'")
+            return " Texte \n"
+
+        with patch.object(pytesseract, "image_to_string", image_to_string):
+            assert extract_text_ocr(self.PNG, "fr") == "Texte"
+        assert used == ["fra", "eng"]
+
+    def test_english_failure_is_not_hidden(self):
+        error = pytesseract.TesseractError(1, "Failed loading language 'eng'")
+        with patch.object(pytesseract, "image_to_string", side_effect=error) as ocr:
+            with pytest.raises(pytesseract.TesseractError):
+                extract_text_ocr(self.PNG, "en")
+        assert ocr.call_count == 1
+
+
+class TestModelDown:
+    @pytest.mark.parametrize(
+        "error", [openai.APIConnectionError, openai.APITimeoutError]
+    )
+    async def test_unreachable_model_is_503(self, state, error):
+        request = httpx.Request("POST", "http://localhost:11434/v1/responses")
+        state.translation_model.responses.create.side_effect = error(request=request)
+        main.app.dependency_overrides[get_state] = lambda: state
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=main.app), base_url="http://test"
+            ) as client:
+                response = await client.post(
+                    "/translate/",
+                    json={"contents": ["Bonjour"], "targetLanguageCode": "en"},
+                )
+        finally:
+            main.app.dependency_overrides.clear()
+
+        assert response.status_code == 503
+        assert "Ollama" in response.json()["detail"]
 
 
 class TestStartup:

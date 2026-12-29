@@ -57,6 +57,7 @@ Translate an array of text strings.
 - `400` — Unsupported language code
 - `422` — Validation error
 - `500` — Translation failed
+- `503` — The translation model can't be reached
 
 ---
 
@@ -89,6 +90,7 @@ Extract and translate text from an image.
 - `400` — Unsupported language code
 - `422` — Invalid image format or encoding
 - `500` — Processing failed
+- `503` — The translation model can't be reached
 
 ---
 
@@ -144,6 +146,7 @@ curl -X POST http://localhost:8000/translate/document \
 **Errors:**
 - `400` — Not a PDF, file too large, too many pages, no text found, or unsupported language
 - `500` — Processing failed
+- `503` — The translation model can't be reached
 
 ---
 

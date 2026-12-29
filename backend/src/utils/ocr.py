@@ -1,10 +1,13 @@
 import base64
 import io
+import logging
 
 import pytesseract
 from PIL import Image
 
 import config
+
+logger = logging.getLogger("fluently")
 
 # Map common ISO 639-1 codes to Tesseract language codes
 _LANG_MAP: dict[str, str] = {
@@ -43,6 +46,9 @@ def extract_text_ocr(image_bytes: bytes, lang: str = "en") -> str:
     """
     Runs Tesseract OCR on raw image bytes.
     Returns extracted text string.
+
+    Falls back to English if Tesseract can't use the language, most often
+    because its data file isn't installed.
     """
     if config.TESSERACT_CMD:
         pytesseract.pytesseract.tesseract_cmd = config.TESSERACT_CMD
@@ -50,7 +56,13 @@ def extract_text_ocr(image_bytes: bytes, lang: str = "en") -> str:
     tess_lang = _LANG_MAP.get(lang, "eng")
 
     img = Image.open(io.BytesIO(image_bytes))
-    text: str = pytesseract.image_to_string(img, lang=tess_lang)
+    try:
+        text: str = pytesseract.image_to_string(img, lang=tess_lang)
+    except pytesseract.TesseractError as e:
+        if tess_lang == "eng":
+            raise
+        logger.warning("OCR in '%s' failed, using English: %s", tess_lang, e)
+        text = pytesseract.image_to_string(img, lang="eng")
     return text.strip()
 
 
