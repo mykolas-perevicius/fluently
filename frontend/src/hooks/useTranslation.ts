@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { translateText } from "../services/api";
 
 interface UseTranslationOptions {
@@ -32,62 +32,56 @@ export function useTranslation(
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const abortRef = useRef<AbortController>(undefined);
+  useEffect(() => {
+    if (!sourceText.trim()) {
+      setTranslatedText("");
+      setError(null);
+      setIsLoading(false);
+      return;
+    }
 
-  const doTranslate = useCallback(
-    async (text: string, source: string | undefined, target: string) => {
-      // Cancel any in-flight request
-      abortRef.current?.abort();
+    const controller = new AbortController();
 
-      if (!text.trim()) {
-        setTranslatedText("");
-        setError(null);
-        return;
-      }
-
-      const controller = new AbortController();
-      abortRef.current = controller;
-
+    const translate = async () => {
       setIsLoading(true);
       setError(null);
-
       try {
-        const result = await translateText([text], target, source, controller.signal);
+        const result = await translateText(
+          [sourceText],
+          targetLanguage,
+          sourceLanguage,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
         setTranslatedText(result[0] ?? "");
       } catch (err) {
-        if (err instanceof Error && err.name === "AbortError") return;
+        if (controller.signal.aborted) return;
         setError(err instanceof Error ? err.message : "Translation failed");
-      } finally {
-        // An aborted request must not hide the spinner of the one that replaced it
-        if (abortRef.current === controller) setIsLoading(false);
       }
-    },
-    [],
-  );
+      setIsLoading(false);
+    };
 
-  // Debounced translation trigger
-  useEffect(() => {
-    clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      doTranslate(sourceText, sourceLanguage, targetLanguage);
-    }, debounceMs);
+    const timer = setTimeout(translate, debounceMs);
 
-    return () => clearTimeout(timerRef.current);
-  }, [sourceText, sourceLanguage, targetLanguage, debounceMs, doTranslate]);
+    // Runs on any change to the text or languages, which makes whatever is
+    // still on its way out of date
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [sourceText, sourceLanguage, targetLanguage, debounceMs]);
 
   const swap = useCallback(() => {
     if (!sourceLanguage) return; // can't swap if source is auto-detect
 
-    const prevSource = sourceLanguage;
-    const prevTarget = targetLanguage;
-    const prevTranslated = translatedText;
-
-    setSourceLanguage(prevTarget);
-    setTargetLanguage(prevSource);
-    setSourceText(prevTranslated);
-    setTranslatedText("");
-  }, [sourceLanguage, targetLanguage, translatedText]);
+    setSourceLanguage(targetLanguage);
+    setTargetLanguage(sourceLanguage);
+    // Without a finished translation, keep what the user typed
+    if (translatedText && !isLoading) {
+      setSourceText(translatedText);
+      setTranslatedText("");
+    }
+  }, [sourceLanguage, targetLanguage, translatedText, isLoading]);
 
   return {
     sourceText,

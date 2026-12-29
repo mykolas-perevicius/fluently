@@ -286,7 +286,7 @@ User enables PII toggle → POST /pii/detect
 ```bash
 make setup      # Install all dependencies, copy .env.example to .env
 make dev        # Start Ollama + backend + frontend (one terminal)
-make test       # Run backend pytest + frontend type-check
+make test       # Run backend pytest + frontend type-check and vitest
 make lint       # Ruff + Black (backend) + ESLint (frontend)
 make format     # Auto-format all code
 make check      # lint + test combined

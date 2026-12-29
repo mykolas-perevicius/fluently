@@ -42,7 +42,7 @@ format:
 
 test:
 	cd backend && uv run pytest
-	cd frontend && npm run type-check
+	cd frontend && npm run type-check && npm test
 
 check: lint test
 	@echo "✅ All checks passed."
