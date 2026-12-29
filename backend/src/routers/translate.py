@@ -2,9 +2,12 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from contextlib import aclosing
+from dataclasses import dataclass
+from itertools import groupby
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from openai import AsyncOpenAI
 from openai.types.responses import (
@@ -19,9 +22,10 @@ from errors import explain_model_error, log_model_error
 from utils.classifier import TextType, classify_text_type
 from utils.format_renderers import render_latex, render_markdown, render_plaintext
 from utils.image import ImageProcessor
-from utils.language import LANGUAGES, LanguageCode, detect_language
+from utils.language import LANGUAGES, LanguageCode, guess_language
+from utils.llm import IncompleteAnswerError, answer_text
 from utils.ocr import extract_text_ocr_from_data_uri
-from utils.pdf_layout import extract_layout
+from utils.pdf_layout import DocumentLayout, LayoutBlock, extract_layout
 
 logger = logging.getLogger("fluently")
 
@@ -70,13 +74,24 @@ def _translation_prompt(source_code: LanguageCode, target_code: LanguageCode) ->
     )
 
 
-def _prompt_for(
-    body: TranslationRequest, state: State, default_language: LanguageCode
-) -> str:
-    source_code = body.sourceLanguageCode or detect_language(
-        state.lid_model, body.contents, default=default_language
-    )
-    return _translation_prompt(source_code, body.targetLanguageCode)
+@dataclass
+class SourceLanguage:
+    code: LanguageCode
+    # False if it was requested, or assumed because the text didn't tell
+    detected: bool = False
+
+
+def _source_language(
+    requested: LanguageCode | None,
+    texts: list[str],
+    state: State,
+    default_language: LanguageCode,
+) -> SourceLanguage:
+    if requested:
+        return SourceLanguage(requested)
+    if guess := guess_language(state.lid_model, texts):
+        return SourceLanguage(guess, detected=True)
+    return SourceLanguage(default_language)
 
 
 @router.post(
@@ -98,7 +113,10 @@ def _prompt_for(
 async def translate(
     body: TranslationRequest, state: StateDep, default_language: DefaultLanguageDep
 ) -> list[str]:
-    prompt = _prompt_for(body, state, default_language)
+    source = _source_language(
+        body.sourceLanguageCode, body.contents, state, default_language
+    )
+    prompt = _translation_prompt(source.code, body.targetLanguageCode)
 
     responses = await asyncio.gather(
         *(
@@ -114,7 +132,7 @@ async def translate(
         )
     )
 
-    return list(map(lambda r: r.output_text, responses))
+    return [answer_text(r) for r in responses]
 
 
 class UnfinishedStreamError(Exception):
@@ -125,44 +143,68 @@ def _event(data: dict[str, Any]) -> str:
     return f"data: {json.dumps(data)}\n\n"
 
 
-async def _stream_events(
-    client: AsyncOpenAI, prompt: str, texts: list[str]
-) -> AsyncIterator[str]:
-    """Translate texts one after another, passing on each piece as it arrives.
+async def _send_events(events: AsyncIterator[dict[str, Any]]) -> AsyncIterator[str]:
+    """Send events, then say that they are complete, or why they aren't.
 
-    The model is called in here, after the reply has begun, because only then
-    is a client that goes away noticed. Errors are therefore an event too.
+    The reply has begun by the time the model is called, because only then is a
+    client that goes away noticed. A failure is therefore an event too.
     """
     try:
-        for index, text in enumerate(texts):
-            finished = False
-            # When the client goes away this is cancelled. Leaving the block
-            # closes the connection, which makes Ollama stop generating.
-            async with await client.responses.create(
-                model=config.LLM_MODEL,
-                input=prompt + text,
-                top_p=0.9,
-                temperature=0.1,
-                stream=True,
-            ) as stream:
-                async for event in stream:
-                    if event.type == "response.output_text.delta":
-                        yield _event({"index": index, "delta": event.delta})
-                    elif event.type in ("response.completed", "response.incomplete"):
-                        finished = True
-            if not finished:
-                raise UnfinishedStreamError
-        yield _event({"done": True})
+        async with aclosing(events):
+            async for event in events:
+                yield _event(event)
     except Exception as exc:
         log_model_error(exc)
-        yield _event({"error": explain_model_error(exc)[1]})
+        failure: dict[str, Any] = {"error": explain_model_error(exc)[1]}
+        if isinstance(exc, IncompleteAnswerError):
+            # What has arrived is good, and asking again would end the same way
+            failure["incomplete"] = True
+        yield _event(failure)
+
+
+def _event_stream(events: AsyncIterator[dict[str, Any]]) -> StreamingResponse:
+    return StreamingResponse(
+        _send_events(events),
+        media_type="text/event-stream",
+        # The second keeps nginx from collecting the reply before passing it on
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+async def _translate_in_pieces(
+    client: AsyncOpenAI, prompt: str, texts: list[str], source: SourceLanguage | None
+) -> AsyncIterator[dict[str, Any]]:
+    """Translate texts one after another, passing on each piece as it arrives."""
+    if source:
+        yield {"source": {"code": source.code, "detected": source.detected}}
+    for index, text in enumerate(texts):
+        finished = False
+        # When the client goes away this is cancelled. Leaving the block
+        # closes the connection, which makes Ollama stop generating.
+        async with await client.responses.create(
+            model=config.LLM_MODEL,
+            input=prompt + text,
+            top_p=0.9,
+            temperature=0.1,
+            stream=True,
+        ) as stream:
+            async for event in stream:
+                if event.type == "response.output_text.delta":
+                    yield {"index": index, "delta": event.delta}
+                elif event.type == "response.incomplete":
+                    raise IncompleteAnswerError
+                elif event.type == "response.completed":
+                    finished = True
+        if not finished:
+            raise UnfinishedStreamError
+    yield {"done": True}
 
 
 @router.post(
     "/stream",
     summary="Translate Text as a Stream",
     description="Takes the same body as `/translate/` and sends the translation as server-sent events while the model writes it. "
-    'Each event is JSON: `{"index": 0, "delta": "Hola"}` for a piece of the translation of `contents[0]`, then `{"done": true}`, or `{"error": "..."}` if the model failed. '
+    'Each event is JSON. If no source language was given, the first is `{"source": {"code": "fr", "detected": true}}`; `detected` is false if the text did not tell. Then comes `{"index": 0, "delta": "Hola"}` for a piece of the translation of `contents[0]`, and so on. The last is `{"done": true}`, or `{"error": "..."}` if the model failed. It has `"incomplete": true` if the model stopped before the end. '
     "Close the connection to cancel.",
     response_class=StreamingResponse,
     responses={200: {"content": {"text/event-stream": {}}}},
@@ -170,12 +212,17 @@ async def _stream_events(
 async def translate_stream(
     body: TranslationRequest, state: StateDep, default_language: DefaultLanguageDep
 ) -> StreamingResponse:
-    prompt = _prompt_for(body, state, default_language)
-    return StreamingResponse(
-        _stream_events(state.translation_model, prompt, body.contents),
-        media_type="text/event-stream",
-        # The second keeps nginx from collecting the reply before passing it on
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    source = _source_language(
+        body.sourceLanguageCode, body.contents, state, default_language
+    )
+    prompt = _translation_prompt(source.code, body.targetLanguageCode)
+    return _event_stream(
+        _translate_in_pieces(
+            state.translation_model,
+            prompt,
+            body.contents,
+            None if body.sourceLanguageCode else source,
+        )
     )
 
 
@@ -233,6 +280,36 @@ class ImageTranslationRequest(BaseModel):
     )
 
 
+def _image_reply(
+    text: str, text_type: TextType, source: SourceLanguage | None = None
+) -> JSONResponse:
+    headers = {"X-Text-Type": text_type.value}
+    if source and source.detected:
+        headers["X-Detected-Language"] = source.code
+    return JSONResponse(content=text, headers=headers)
+
+
+async def _read_printed_text(
+    image_data_uri: str,
+    requested: LanguageCode | None,
+    state: State,
+    default_language: LanguageCode,
+) -> tuple[str, SourceLanguage]:
+    """Run OCR, and find out which language the text is in."""
+
+    async def read(language: LanguageCode) -> str:
+        return await asyncio.to_thread(
+            extract_text_ocr_from_data_uri, image_data_uri, lang=str(language)
+        )
+
+    text = await read(requested or default_language)
+    source = _source_language(requested, [text], state, default_language)
+    if source.detected and source.code != default_language:
+        # OCR gets accents right only when it knows the language
+        text = await read(source.code) or text
+    return text, source
+
+
 @router.post(
     "/image",
     summary="Translate Image Text",
@@ -257,13 +334,13 @@ async def translate_image(
     if not source_lang:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported source language code: {source_code}",
+            detail="Unsupported source language code.",
         )
 
     if not target_lang:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported target language code: {target_code}",
+            detail="Unsupported target language code.",
         )
 
     try:
@@ -273,13 +350,11 @@ async def translate_image(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)
         ) from e
 
-    text_prompt = _translation_prompt(source_code, target_code)
-
     # If vision model is NOT available, skip classification entirely
     # and always use OCR + 12b pipeline
     if not state.vision_model_available:
-        extracted_text = await asyncio.to_thread(
-            extract_text_ocr_from_data_uri, image_data_uri, lang=str(source_code)
+        extracted_text, source = await _read_printed_text(
+            image_data_uri, body.sourceLanguageCode, state, default_language
         )
 
         if not extracted_text.strip():
@@ -306,27 +381,15 @@ async def translate_image(
                     }
                 ],
             )
-            return JSONResponse(
-                content=response.output_text,
-                headers={
-                    "X-Text-Type": TextType.PRINTED.value,
-                    "Access-Control-Expose-Headers": "X-Text-Type",
-                },
-            )
+            return _image_reply(answer_text(response), TextType.PRINTED)
 
         response = await state.translation_model.responses.create(
             model=config.LLM_MODEL,
-            input=text_prompt + extracted_text,
+            input=_translation_prompt(source.code, target_code) + extracted_text,
             top_p=0.9,
             temperature=0.1,
         )
-        return JSONResponse(
-            content=response.output_text,
-            headers={
-                "X-Text-Type": TextType.PRINTED.value,
-                "Access-Control-Expose-Headers": "X-Text-Type",
-            },
-        )
+        return _image_reply(answer_text(response), TextType.PRINTED, source)
 
     # ── Full dual-pipeline (vision model available) ────────────────────
 
@@ -335,8 +398,8 @@ async def translate_image(
 
     if text_type in (TextType.PRINTED, TextType.MIXED):
         # Printed/Mixed pipeline: Tesseract OCR → 12b text translation
-        extracted_text = await asyncio.to_thread(
-            extract_text_ocr_from_data_uri, image_data_uri, lang=str(source_code)
+        extracted_text, source = await _read_printed_text(
+            image_data_uri, body.sourceLanguageCode, state, default_language
         )
 
         if not extracted_text.strip():
@@ -345,18 +408,12 @@ async def translate_image(
         else:
             response = await state.translation_model.responses.create(
                 model=config.LLM_MODEL,
-                input=text_prompt + extracted_text,
+                input=_translation_prompt(source.code, target_code) + extracted_text,
                 top_p=0.9,
                 temperature=0.1,
             )
 
-            return JSONResponse(
-                content=response.output_text,
-                headers={
-                    "X-Text-Type": text_type.value,
-                    "Access-Control-Expose-Headers": "X-Text-Type",
-                },
-            )
+            return _image_reply(answer_text(response), text_type, source)
 
     # Handwritten pipeline: 27b vision model translates directly
     prompt = (
@@ -386,13 +443,7 @@ async def translate_image(
         ],
     )
 
-    return JSONResponse(
-        content=response.output_text,
-        headers={
-            "X-Text-Type": TextType.HANDWRITTEN.value,
-            "Access-Control-Expose-Headers": "X-Text-Type",
-        },
-    )
+    return _image_reply(answer_text(response), TextType.HANDWRITTEN)
 
 
 # ── Document translation with formatting ───────────────────────────
@@ -408,7 +459,7 @@ def _parse_language(code: str, label: str) -> LanguageCode:
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported {label} language code: {code}",
+            detail=f"Unsupported {label} language code.",
         ) from e
 
 
@@ -420,25 +471,21 @@ class DocumentTranslationResponse(BaseModel):
     block_count: int
 
 
-@router.post(
-    "/document",
-    summary="Translate PDF Document with Formatting",
-    description="Extracts structured layout from a PDF, translates all blocks, and returns the result in three formats.",
-    response_model=DocumentTranslationResponse,
-    responses={
-        400: {"description": "Invalid file type, file too large, or too many pages."},
-        502: {"description": "The translation model reported an error."},
-        503: {"description": "The translation model can't be reached."},
-    },
-)
-async def translate_document(
+@dataclass
+class DocumentJob:
+    layout: DocumentLayout
+    source: SourceLanguage
+    prompt: str
+
+
+async def _read_document(
     file: UploadFile = File(...),
     target_language_code: str = Form(...),
     source_language_code: str | None = Form(None),
     state: StateDep = None,
     default_language: DefaultLanguageDep = None,
-) -> DocumentTranslationResponse:
-    # Validate file type
+) -> DocumentJob:
+    """Check an uploaded PDF and take out its text. Nothing goes to the model yet."""
     if file.content_type != "application/pdf" and not (
         file.filename and file.filename.lower().endswith(".pdf")
     ):
@@ -462,7 +509,6 @@ async def translate_document(
             detail=f"File too large. Maximum size is {MAX_PDF_SIZE // (1024 * 1024)} MB.",
         )
 
-    # Extract layout
     try:
         layout = await asyncio.to_thread(extract_layout, pdf_bytes, MAX_PDF_PAGES)
     except (RuntimeError, ValueError) as e:
@@ -484,63 +530,99 @@ async def translate_document(
             detail="No extractable text found in the PDF.",
         )
 
-    # Resolve languages
-    target_lang = LANGUAGES.get(target_code)
-    if not target_lang:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported target language code: {target_language_code}",
-        )
+    source = _source_language(
+        requested_source, [b.text for b in layout.blocks[:5]], state, default_language
+    )
+    return DocumentJob(layout, source, _translation_prompt(source.code, target_code))
 
-    if requested_source:
-        source_code = requested_source
-    else:
-        sample_texts = [b.text for b in layout.blocks[:5]]
-        source_code = detect_language(
-            state.lid_model, sample_texts, default=default_language
-        )
 
-    source_lang = LANGUAGES.get(LanguageCode(source_code))
-    if not source_lang:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported source language code: {source_code}",
-        )
-
-    prompt = _translation_prompt(source_code, target_code)
-
-    # Batch translate all blocks
-    block_texts = [b.text for b in layout.blocks]
-    translated_texts: list[str] = []
-
-    for batch_start in range(0, len(block_texts), BATCH_SIZE):
-        batch = block_texts[batch_start : batch_start + BATCH_SIZE]
-        responses = await asyncio.gather(
-            *(
-                state.translation_model.responses.create(
-                    model=config.LLM_MODEL,
-                    input=prompt + text,
-                    top_p=0.9,
-                    temperature=0.1,
+async def _translate_pages(
+    client: AsyncOpenAI, job: DocumentJob
+) -> AsyncIterator[tuple[int, list[LayoutBlock]]]:
+    """Translate the blocks in place, and give each page once it is done."""
+    for page_number, page in groupby(job.layout.blocks, key=lambda b: b.page_number):
+        blocks = list(page)
+        for start in range(0, len(blocks), BATCH_SIZE):
+            batch = blocks[start : start + BATCH_SIZE]
+            responses = await asyncio.gather(
+                *(
+                    client.responses.create(
+                        model=config.LLM_MODEL,
+                        input=job.prompt + block.text,
+                        top_p=0.9,
+                        temperature=0.1,
+                    )
+                    for block in batch
                 )
-                for text in batch
             )
-        )
-        translated_texts.extend(r.output_text for r in responses)
+            for block, response in zip(batch, responses):
+                block.replace_text(answer_text(response))
+        yield page_number, blocks
 
-    # Map translated text back into blocks
-    for block, translated in zip(layout.blocks, translated_texts):
-        block.replace_text(translated)
 
-    # Render all three formats
-    plaintext = render_plaintext(layout.blocks)
-    markdown = render_markdown(layout.blocks)
-    latex = render_latex(layout.blocks)
-
+def _render(layout: DocumentLayout) -> DocumentTranslationResponse:
     return DocumentTranslationResponse(
-        plaintext=plaintext,
-        markdown=markdown,
-        latex=latex,
+        plaintext=render_plaintext(layout.blocks),
+        markdown=render_markdown(layout.blocks),
+        latex=render_latex(layout.blocks),
         page_count=layout.page_count,
         block_count=len(layout.blocks),
     )
+
+
+@router.post(
+    "/document",
+    summary="Translate PDF Document with Formatting",
+    description="Extracts structured layout from a PDF, translates all blocks, and returns the result in three formats.",
+    response_model=DocumentTranslationResponse,
+    responses={
+        400: {"description": "Invalid file type, file too large, or too many pages."},
+        502: {"description": "The translation model reported an error."},
+        503: {"description": "The translation model can't be reached."},
+    },
+)
+async def translate_document(
+    file: UploadFile = File(...),
+    target_language_code: str = Form(...),
+    source_language_code: str | None = Form(None),
+    state: StateDep = None,
+    default_language: DefaultLanguageDep = None,
+) -> DocumentTranslationResponse:
+    job = await _read_document(
+        file, target_language_code, source_language_code, state, default_language
+    )
+    async for _ in _translate_pages(state.translation_model, job):
+        pass
+    return _render(job.layout)
+
+
+async def _document_events(
+    client: AsyncOpenAI, job: DocumentJob
+) -> AsyncIterator[dict[str, Any]]:
+    yield {
+        "pages": job.layout.page_count,
+        "source": {"code": job.source.code, "detected": job.source.detected},
+    }
+    async with aclosing(_translate_pages(client, job)) as pages:
+        async for page_number, blocks in pages:
+            yield {"page": page_number, "text": render_plaintext(blocks)}
+    yield {"done": True, **_render(job.layout).model_dump()}
+
+
+@router.post(
+    "/document/stream",
+    summary="Translate PDF Document as a Stream",
+    description="Takes the same form as `/translate/document` and sends each page as a server-sent event once it is translated. "
+    'The first event is `{"pages": 3, "source": {...}}`, then comes `{"page": 1, "text": "..."}` for each page with text. '
+    'The last has `"done": true` and the fields of the `/translate/document` response, or is `{"error": "..."}`. '
+    "Close the connection to cancel.",
+    response_class=StreamingResponse,
+    responses={
+        200: {"content": {"text/event-stream": {}}},
+        400: {"description": "Invalid file type, file too large, or too many pages."},
+    },
+)
+async def translate_document_stream(
+    state: StateDep, job: DocumentJob = Depends(_read_document)
+) -> StreamingResponse:
+    return _event_stream(_document_events(state.translation_model, job))

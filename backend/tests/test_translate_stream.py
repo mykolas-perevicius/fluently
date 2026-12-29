@@ -99,7 +99,25 @@ async def _stream(contents: list[str]) -> list[dict]:
     assert response.headers["x-accel-buffering"] == "no"
     *events, end = response.text.split("\n\n")
     assert end == ""
-    return [json.loads(event.removeprefix("data: ")) for event in events]
+    first, *rest = [json.loads(event.removeprefix("data: ")) for event in events]
+    assert first == {"source": {"code": "fr", "detected": True}}
+    return rest
+
+
+async def test_a_given_source_language_is_not_called_detected(use_model):
+    use_model(FakeModel(["Hello", DONE]))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=main.app), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/translate/stream",
+            json={
+                "contents": ["Bonjour"],
+                "sourceLanguageCode": "fr",
+                "targetLanguageCode": "en",
+            },
+        )
+    assert "source" not in response.text
 
 
 async def test_pieces_arrive_in_order(use_model):
@@ -151,8 +169,10 @@ async def test_answer_cut_off_by_a_limit_is_not_reported_as_done(use_model):
     cut_off = SimpleNamespace(type="response.incomplete")
     model = use_model(FakeModel(["Hel", cut_off], ["never", DONE]))
     events = await _stream(["Bonjour", "Salut"])
-    assert {"done": True} not in events
-    assert "error" in events[-1]
+    assert events[0] == {"index": 0, "delta": "Hel"}
+    assert events[1]["incomplete"] is True
+    assert "missing" in events[1]["error"]
+    assert len(events) == 2
     assert len(model.inputs) == 1
 
 

@@ -1,4 +1,5 @@
 import math
+import re
 from collections import defaultdict
 from enum import StrEnum
 
@@ -338,18 +339,24 @@ LANGUAGES: dict[LanguageCode, str] = {
 }
 
 
+# What redaction leaves behind. It isn't in any language, but reads like English.
+_MASK = re.compile(r"\[[A-Z_]{3,}\]|\*{3,}")
+
+
 def detect_language(
     model: FastText, texts: list[str], default: LanguageCode = LanguageCode.en
 ) -> LanguageCode:
-    """
-    Detects the dominant language from a list of texts.
-    Returns the detected language code, or default (default English) if confidence is low.
-    """
-    if not texts:
-        return default
+    """The dominant language of the texts, or default if that isn't clear."""
+    return guess_language(model, texts) or default
 
+
+def guess_language(model: FastText, texts: list[str]) -> LanguageCode | None:
+    """The dominant language of the texts, or None if that isn't clear."""
     # FastText raises ValueError on any input that contains a newline
-    single_line = [" ".join(text.split()) for text in texts]
+    single_line = [" ".join(_MASK.sub(" ", text).split()) for text in texts]
+    single_line = [line for line in single_line if line]
+    if not single_line:
+        return None
 
     # Get top 3 predictions for each text to gather candidates
     labels, probabilities = model.predict(single_line, k=3)
@@ -366,12 +373,12 @@ def detect_language(
     # Sort languages by score
     sorted_scores = sorted(score_sums.items(), key=lambda item: item[1], reverse=True)
     if not sorted_scores:
-        return default
+        return None
 
     best_lang_str, best_total_score = sorted_scores[0]
 
-    # Calculate average score (total score / number of input texts)
-    avg_score = best_total_score / len(texts)
+    # Calculate average score (total score / number of texts)
+    avg_score = best_total_score / len(single_line)
 
     # Calculate ratio between top 1 and top 2
     if len(sorted_scores) > 1:
@@ -382,12 +389,10 @@ def detect_language(
     else:
         ratio = math.inf
 
-    # Convert string to LanguageCode. Fallback to fallback_lang if prediction is unknown (safe guard)
     try:
         best_lang = LanguageCode(best_lang_str)
     except ValueError:
-        # Fallback for languages that might be in FastText but not in our explicit supported list, or vice versa
-        return default
+        return None  # A language that FastText knows and LanguageCode doesn't
 
     # Apply heuristics to decide if we trust the detection
     # 1. High confidence absolute score
@@ -404,5 +409,4 @@ def detect_language(
     if avg_score >= 0.4 and ratio > 5.0:
         return best_lang
 
-    # Fallback if confidence is too low
-    return default
+    return None

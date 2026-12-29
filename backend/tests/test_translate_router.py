@@ -25,7 +25,8 @@ from pydantic import ValidationError
 import config
 import main
 from routers import translate as router
-from utils.language import LanguageCode, detect_language
+from utils.language import LanguageCode, detect_language, guess_language
+from utils.llm import IncompleteAnswerError
 from utils.ocr import extract_text_ocr
 from utils.pdf_layout import BlockType, DocumentLayout, LayoutBlock, TextSpan
 
@@ -87,6 +88,18 @@ class TestText:
         detected = detect_language(FakeFastText(), ["Bonjour\ntout le monde\n"])
         assert detected == LanguageCode.fr
 
+    def test_unclear_text_is_not_called_detected(self):
+        model = MagicMock()
+        model.predict.return_value = ([["__label__fr", "__label__es"]], [[0.4, 0.3]])
+        assert guess_language(model, ["ok"]) is None
+        assert detect_language(model, ["ok"], LanguageCode.de) == LanguageCode.de
+
+    def test_masks_do_not_count_for_detection(self):
+        model = MagicMock(wraps=FakeFastText())
+        assert guess_language(model, ["[PERSON_NAME] est là", "[EMAIL] ****"]) == "fr"
+        model.predict.assert_called_once_with(["est là"], k=3)
+        assert guess_language(model, ["[EMAIL]", " \n"]) is None
+
     async def test_multiline_text_is_translated(self, state):
         body = router.TranslationRequest(
             contents=["Bonjour\ntout le monde"], targetLanguageCode="en"
@@ -103,7 +116,7 @@ class TestText:
             output_text="TRANS", status="incomplete"
         )
         body = router.TranslationRequest(contents=["Bonjour"], targetLanguageCode="en")
-        with pytest.raises(Exception, match="(?i)incomplete"):
+        with pytest.raises(IncompleteAnswerError):
             await router.translate(body, state, LanguageCode.en)
 
 
@@ -201,6 +214,26 @@ class TestImage:
 
         assert len(threads) == 2
         assert threading.current_thread() not in threads
+
+
+    async def test_printed_text_tells_its_language(self, state):
+        used = []
+
+        def ocr(uri, lang):
+            used.append(lang)
+            return "Où est la gare" if lang == "fr" else "Ou est la gare"
+
+        body = router.ImageTranslationRequest(
+            image=_data_uri(Image.new("RGB", (20, 10)), "PNG"), targetLanguageCode="es"
+        )
+        with patch.object(router, "extract_text_ocr_from_data_uri", ocr):
+            reply = await router.translate_image(body, state, LanguageCode.en)
+
+        assert used == ["en", "fr"]
+        assert reply.headers["x-detected-language"] == "fr"
+        sent = state.translation_model.responses.create.call_args.kwargs["input"]
+        assert "French (fr)" in sent
+        assert sent.endswith("Où est la gare")
 
 
 class TestOCR:

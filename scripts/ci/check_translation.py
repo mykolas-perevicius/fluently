@@ -32,6 +32,7 @@ def main() -> None:
     print("plain request: ok")
 
     _, reply = post("/api/translate/stream", TEXT)
+    assert next_event(reply) == {"source": {"code": "en", "detected": True}}
     start = time.monotonic()
     received, times = "", []
     while "delta" in (event := next_event(reply)):
@@ -44,7 +45,8 @@ def main() -> None:
     assert times[-1] - times[0] > 0.5, "the reply was not streamed"
 
     connection, reply = post("/api/translate/stream", " ".join(["word"] * 300))
-    next_event(reply)
+    next_event(reply)  # The language
+    next_event(reply)  # The first word, so the model is at work
     reply.close()
     connection.close()
     deadline = time.monotonic() + 10
