@@ -6,7 +6,7 @@
 
 A fast, privacy-first translation platform for text, images, and documents — powered by local AI inference.
 
-No data leaves your infrastructure. No per-character billing. No accounts required.
+Your text stays on the computers you run it on. No per-character billing. No accounts required.
 
 [![Python 3.14+](https://img.shields.io/badge/python-3.14+-3776AB?logo=python&logoColor=white)](#tech-stack)
 [![React 19](https://img.shields.io/badge/react-19-61DAFB?logo=react&logoColor=black)](#tech-stack)
@@ -217,6 +217,16 @@ fluently/
 
 ---
 
+## Privacy
+
+- **Where your text goes.** From the browser to the backend, and from there to the model at `LLM_BASE_URL`. By default both run on your own computer. If you point `LLM_BASE_URL` at another machine, your text goes to that machine. Nothing is encrypted on the way unless you put HTTPS in front.
+- **What is kept.** No accounts, database or history. Large uploads and images pass through temporary files, which are deleted after the request.
+- **What is logged.** Request paths and the types of errors, not the text you submit or its translation. `OPENAI_LOG=debug` changes that: it makes the model client log every prompt.
+- **What is downloaded.** Packages and models, during setup. After that the app works offline and loads its fonts from its own server. One exception: the API docs page at `/docs` loads Swagger UI from a CDN.
+- **What PII redaction covers.** Plain-text document translation, for the findings you leave ticked. "Translate with Formatting", text and image translation send the original to the model.
+
+---
+
 ## Data Flow
 
 ### Text Translation
@@ -318,5 +328,7 @@ git push -u origin feat/your-feature
 ## License
 
 TBD — See individual component licenses in `backend/` and `frontend/`.
+
+The Inter, Inter Tight and Lora fonts are bundled from [Fontsource](https://fontsource.org) under the [SIL Open Font License 1.1](https://openfontlicense.org).
 
 The FastText language identification model (`lid.176.bin`) is distributed under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).

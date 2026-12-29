@@ -5,9 +5,9 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['"Inter"', "system-ui", "-apple-system", "sans-serif"],
-        display: ['"Inter Tight"', "system-ui", "sans-serif"],
-        serif: ['"Lora"', "Georgia", "serif"],
+        sans: ['"Inter Variable"', "system-ui", "-apple-system", "sans-serif"],
+        display: ['"Inter Tight Variable"', "system-ui", "sans-serif"],
+        serif: ['"Lora Variable"', "Georgia", "serif"],
       },
       colors: {
         glass: {

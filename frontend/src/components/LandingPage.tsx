@@ -69,8 +69,8 @@ const CAPABILITIES = [
 
 const COMPARISON_ROWS = [
   { feature: "Price", fluently: "Free forever", deepl: "From $8.99/mo", google: "Free w/ limits" },
-  { feature: "Privacy", fluently: "100% on-device", deepl: "Cloud (texts may be stored)", google: "Cloud (used for training)" },
-  { feature: "Offline", fluently: "Always works offline", deepl: "Requires internet", google: "Partial (language packs)" },
+  { feature: "Privacy", fluently: "Stays on your computer", deepl: "Processed on their servers", google: "Processed on their servers, unless offline" },
+  { feature: "Offline", fluently: "Works offline after setup", deepl: "Requires internet", google: "Partial (language packs)" },
   { feature: "Image translation", fluently: "OCR + handwriting AI", deepl: "Not available", google: "Basic OCR only" },
   { feature: "Document translation", fluently: "Unlimited", deepl: "5–20 files/mo (paid)", google: "API only ($20/1M chars)" },
   { feature: "Format export", fluently: "Plain, Markdown, LaTeX", deepl: "Original format only", google: "Not available" },
@@ -134,7 +134,7 @@ const STEPS = [
   {
     step: "02",
     title: "Translate",
-    description: "On-device AI processes everything locally. PDFs get layout-aware extraction that preserves headings, tables, and structure.",
+    description: "A local AI model does the work on your own computer. PDFs get layout-aware extraction that preserves headings, tables, and structure.",
     color: "#006DC7",
   },
   {
@@ -256,8 +256,8 @@ function MinusIcon() {
 /** Render a small icon for comparison cell values */
 function ComparisonCell({ value, isFluently }: { value: string; isFluently: boolean }) {
   const isPositive =
-    value.includes("100%") || value.includes("Free") || value.includes("Unlimited") ||
-    value.includes("Always") || value.includes("None") || value.includes("Yes") ||
+    value.includes("Stays on") || value.includes("Free") || value.includes("Unlimited") ||
+    value.includes("offline after setup") || value.includes("None") || value.includes("Yes") ||
     value.includes("OCR + handwriting") || value.includes("Built-in") ||
     value.includes("Plain, Markdown");
   const isNegative =
@@ -289,8 +289,6 @@ function FluentlyLogo({ size = 16 }: { size?: number }) {
 
 export function LandingPage({ onEnterApp }: LandingPageProps) {
   const [currentTranslation, setCurrentTranslation] = useState(0);
-  const [email, setEmail] = useState("");
-  const [submitted, setSubmitted] = useState(false);
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -298,17 +296,6 @@ export function LandingPage({ onEnterApp }: LandingPageProps) {
     }, 3000);
     return () => clearInterval(interval);
   }, []);
-
-  const handleEmailSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!email.trim()) return;
-    const waitlist = JSON.parse(localStorage.getItem("fluently-waitlist") || "[]");
-    waitlist.push({ email, timestamp: Date.now() });
-    localStorage.setItem("fluently-waitlist", JSON.stringify(waitlist));
-    setSubmitted(true);
-    setEmail("");
-    setTimeout(() => setSubmitted(false), 4000);
-  };
 
   const trans = TRANSLATIONS[currentTranslation] ?? TRANSLATIONS[0]!;
 
@@ -358,7 +345,7 @@ export function LandingPage({ onEnterApp }: LandingPageProps) {
             style={{ animationDelay: "0ms" }}>
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
             <span className="text-xs font-medium text-slate-300 tracking-wide">
-              On-Device AI&ensp;&middot;&ensp;No Cloud&ensp;&middot;&ensp;Free &amp; Open Source
+              Local AI&ensp;&middot;&ensp;No Cloud&ensp;&middot;&ensp;Free &amp; Open Source
             </span>
           </div>
 
@@ -375,8 +362,8 @@ export function LandingPage({ onEnterApp }: LandingPageProps) {
           {/* Subtext */}
           <p className="landing-fade-in max-w-2xl text-lg md:text-xl text-slate-400 leading-relaxed"
             style={{ animationDelay: "200ms" }}>
-            DeepL charges $9/mo and sends your text to the cloud. Google trains on your data.
-            Fluently runs <em>entirely</em> on your device — text, images, and documents with formatting preservation and PII redaction — for free, forever.
+            Online translators send your text to someone else's servers.
+            Fluently runs the AI model on <em>your own</em> computer — text, images, and documents with formatting preservation and PII redaction — for free, forever.
           </p>
 
           {/* CTAs */}
@@ -459,7 +446,7 @@ export function LandingPage({ onEnterApp }: LandingPageProps) {
 
           {/* Subtle label below demo */}
           <p className="text-center text-xs text-slate-600 mt-4 font-display">
-            Running locally with translategemma &middot; No API calls &middot; No data transmitted
+            Sample translations &middot; The app uses TranslateGemma, running on your own computer
           </p>
         </div>
       </section>
@@ -502,8 +489,8 @@ export function LandingPage({ onEnterApp }: LandingPageProps) {
               Translate anything, safely
             </h2>
             <p className="text-slate-400 max-w-xl mx-auto leading-relaxed">
-              Text, images, and documents — all handled on your device with no limits.
-              Export in multiple formats. Redact personal data before translating. No cloud, no compromises.
+              Text, images, and documents — all handled on your own computer.
+              Export in multiple formats. Redact personal data before translating. No cloud.
             </p>
           </div>
         </ScrollReveal>
@@ -552,8 +539,8 @@ export function LandingPage({ onEnterApp }: LandingPageProps) {
               The cloud tax on translation
             </h2>
             <p className="text-slate-400 max-w-xl mx-auto leading-relaxed">
-              Every major translator sends your text to remote servers.
-              Fluently keeps everything on your machine — with no feature compromises.
+              Most online translators process your text on their own servers.
+              Fluently does it on yours.
             </p>
           </div>
         </ScrollReveal>
@@ -625,24 +612,23 @@ export function LandingPage({ onEnterApp }: LandingPageProps) {
                   Privacy-first
                 </span>
                 <h2 className="text-3xl md:text-4xl font-serif tracking-[-0.02em] mb-5 leading-tight">
-                  Your words never leave your device.
+                  Your words stay on your computer.
                 </h2>
                 <p className="text-slate-400 leading-relaxed mb-6">
-                  Google Translate's free tier can use your translations to improve their models.
-                  DeepL's free tier stores your texts temporarily. Even their paid plans process everything on remote servers.
+                  With an online translator, what you paste is processed on someone else's servers, under their terms.
                 </p>
                 <p className="text-slate-400 leading-relaxed">
-                  Fluently runs a local AI model on your hardware. There's no server, no API key, no account.
-                  Your translations exist only in your browser's memory — and disappear when you close the tab.
+                  Fluently runs an AI model on the computer it's installed on, with no account and no paid API.
+                  That's the default. If you connect it to a model on another machine, your text goes there.
                 </p>
               </div>
               <div className="flex flex-col gap-4">
                 {[
                   { label: "No account required", desc: "Open the app and start translating. That's it." },
-                  { label: "No network requests", desc: "Translation works in airplane mode. Zero outbound connections." },
-                  { label: "Built-in PII redaction", desc: "Detect and mask emails, phone numbers, names, and addresses before translating sensitive documents." },
-                  { label: "Nothing stored", desc: "Translations live in browser memory only. Close tab = gone." },
-                  { label: "Auditable code", desc: "Fully open source. Read every line. Verify every claim." },
+                  { label: "Works offline", desc: "Once the models are downloaded, translation works in airplane mode. Fluently contacts no outside service." },
+                  { label: "Built-in PII redaction", desc: "Find emails, phone numbers, names, and addresses in a document, and mask the ones you choose before it is translated." },
+                  { label: "No history", desc: "Fluently doesn't save your translations. Close the tab and they're gone." },
+                  { label: "Public code", desc: "The source is on GitHub. Read every line and check these claims." },
                 ].map((item) => (
                   <div key={item.label} className="flex items-start gap-3 p-4 rounded-xl"
                     style={{ background: "rgba(6,182,212,0.04)", border: "1px solid rgba(6,182,212,0.08)" }}>
@@ -718,28 +704,6 @@ export function LandingPage({ onEnterApp }: LandingPageProps) {
             </ScrollReveal>
           ))}
         </div>
-
-        {/* Email signup */}
-        <ScrollReveal delay={200}>
-          <div className="mt-8 max-w-md mx-auto">
-            <div className="rounded-2xl p-5"
-              style={{ background: "rgba(15,23,42,0.4)", border: "1px solid rgba(255,255,255,0.06)" }}>
-              <p className="text-sm text-slate-300 text-center mb-4">Get notified when new features launch</p>
-              <form onSubmit={handleEmailSubmit} className="flex gap-2">
-                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@email.com" required
-                  className="flex-1 px-4 py-2.5 rounded-xl bg-white/[0.03] border border-white/[0.08] text-white placeholder:text-slate-600 text-sm focus:outline-none focus:border-accent-cyan/30 transition-colors" />
-                <button type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-white/[0.07] border border-white/[0.08] text-white text-sm font-medium hover:bg-white/[0.12] transition-all whitespace-nowrap">
-                  Notify me
-                </button>
-              </form>
-              {submitted && (
-                <p className="mt-3 text-xs text-emerald-400 text-center animate-pulse">You're on the list!</p>
-              )}
-            </div>
-          </div>
-        </ScrollReveal>
       </section>
 
       {/* ── Final CTA ──────────────────────────────────────── */}
@@ -754,7 +718,7 @@ export function LandingPage({ onEnterApp }: LandingPageProps) {
               Ready to translate?
             </h2>
             <p className="relative text-slate-400 mb-8 max-w-md mx-auto leading-relaxed">
-              No sign-up. No payment. No data leaves your device. Just open and start translating.
+              No sign-up. No payment. Your text stays on your computer. Just open and start translating.
             </p>
             <div className="relative flex flex-col sm:flex-row items-center justify-center gap-3">
               <button onClick={onEnterApp}

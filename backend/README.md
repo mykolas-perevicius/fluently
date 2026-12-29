@@ -29,7 +29,8 @@ backend/
 ```bash
 uv sync                                    # install deps
 ollama pull translategemma:12b             # get the translation model
-# Download lid.176.bin → models/fasttext/  # language detection model
+curl -Lo models/fasttext/lid.176.bin \
+  https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin  # required: language detection
 ```
 
 ## Run

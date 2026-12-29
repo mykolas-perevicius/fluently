@@ -114,7 +114,7 @@ export default function App() {
         {/* Footer */}
         <footer className="py-6 text-center">
           <p className="text-xs text-slate-400/50 font-display font-medium tracking-wide">
-            Encrypted &amp; locally stored.
+            Runs on your own computer. Translations are not saved.
           </p>
         </footer>
       </div>

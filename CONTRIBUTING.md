@@ -46,6 +46,8 @@ cd frontend && npm install && cd ..
 make setup
 ```
 
+Then download the two models as shown in the [README](README.md#download-the-models). The backend does not start without the language detection file.
+
 ### 2. Running locally
 
 ```bash

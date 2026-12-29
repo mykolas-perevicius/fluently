@@ -13,7 +13,7 @@ Fluently is a "translate everything" platform. The value proposition is **not** 
 - Translation alone is not a moat. Workflow + data + integrations can be.
 - Offer cheaper + simpler integration than incumbents (Google Translate API, DeepL).
 - Win on UX in specific niches (document translation, support ticket routing).
-- Privacy-first: inference runs on our infrastructure, not third-party APIs.
+- Privacy-first: inference runs on hardware you control, not third-party APIs.
 
 ---
 
@@ -318,7 +318,7 @@ Runs: frontend (static build on nginx) + backend (FastAPI + uvicorn) + Ollama
 - **Rate limiting**: Needed before any public launch. Plan for IP-based rate limits via middleware or reverse proxy.
 - **Input validation**: Max 50 texts per request, max 5MB images. Pydantic handles validation.
 - **Base64 images**: Validate MIME type server-side before processing.
-- **No data persistence**: Translations are not stored. Privacy by design.
+- **No data persistence**: Translations are not stored. See the Privacy section of the README for what passes through temporary files and logs.
 
 ---
 
