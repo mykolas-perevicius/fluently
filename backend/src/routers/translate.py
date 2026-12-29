@@ -130,7 +130,7 @@ class InvalidImageFormatError(ValueError):
 
 
 class UnsupportedImageTypeError(ValueError):
-    msg = "Unsupported image type. Allowed types are image/jpeg, image/png, image/gif, and image/webp."
+    msg = "Unsupported image type. Allowed types are image/jpeg, image/png, and image/webp."
 
 
 class ImageTranslationRequest(BaseModel):
@@ -154,16 +154,16 @@ class ImageTranslationRequest(BaseModel):
     @classmethod
     def strip_header(cls, v: Any) -> str:
         if not isinstance(v, str):
-            raise InvalidImageFormatError()
+            raise InvalidImageFormatError(InvalidImageFormatError.msg)
 
         if "base64," in v:
             header, data = v.split("base64,", 1)
-            allowed_types = ["image/jpeg", "image/png", "image/gif", "image/webp"]
+            allowed_types = ["image/jpeg", "image/png", "image/webp"]
             if not any(ctype in header for ctype in allowed_types):
-                raise UnsupportedImageTypeError()
+                raise UnsupportedImageTypeError(UnsupportedImageTypeError.msg)
             return data
 
-        raise InvalidImageFormatError()
+        raise InvalidImageFormatError(InvalidImageFormatError.msg)
 
     sourceLanguageCode: LanguageCode | None = Field(
         None,
@@ -211,7 +211,12 @@ async def translate_image(
             detail=f"Unsupported target language code: {target_code}",
         )
 
-    image_data_uri = image_processor.process(body.image)
+    try:
+        image_data_uri = image_processor.process(body.image)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)
+        ) from e
 
     # Build the text translation prompt (reused across pipelines)
     def _text_prompt() -> str:
@@ -349,6 +354,16 @@ MAX_PDF_PAGES = 100
 BATCH_SIZE = 50
 
 
+def _parse_language(code: str, label: str) -> LanguageCode:
+    try:
+        return LanguageCode(code)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported {label} language code: {code}",
+        ) from e
+
+
 class DocumentTranslationResponse(BaseModel):
     plaintext: str
     markdown: str
@@ -383,8 +398,15 @@ async def translate_document(
             detail="Only PDF files are supported for formatted document translation.",
         )
 
-    # Read and validate size
-    pdf_bytes = await file.read()
+    target_code = _parse_language(target_language_code, "target")
+    requested_source = (
+        _parse_language(source_language_code, "source")
+        if source_language_code
+        else None
+    )
+
+    # Read one byte past the limit so an oversized file never sits in memory
+    pdf_bytes = await file.read(MAX_PDF_SIZE + 1)
     if len(pdf_bytes) > MAX_PDF_SIZE:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -392,7 +414,14 @@ async def translate_document(
         )
 
     # Extract layout
-    layout = await asyncio.to_thread(extract_layout, pdf_bytes)
+    try:
+        layout = await asyncio.to_thread(extract_layout, pdf_bytes, MAX_PDF_PAGES)
+    except (RuntimeError, ValueError) as e:
+        # PyMuPDF: RuntimeError for corrupt or empty files, ValueError for protected ones
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Could not read the PDF. It may be corrupt or password-protected.",
+        ) from e
 
     if layout.page_count > MAX_PDF_PAGES:
         raise HTTPException(
@@ -407,7 +436,6 @@ async def translate_document(
         )
 
     # Resolve languages
-    target_code = LanguageCode(target_language_code)
     target_lang = LANGUAGES.get(target_code)
     if not target_lang:
         raise HTTPException(
@@ -415,8 +443,8 @@ async def translate_document(
             detail=f"Unsupported target language code: {target_language_code}",
         )
 
-    if source_language_code:
-        source_code = LanguageCode(source_language_code)
+    if requested_source:
+        source_code = requested_source
     else:
         sample_texts = [b.text for b in layout.blocks[:5]]
         source_code = detect_language(
@@ -459,7 +487,7 @@ async def translate_document(
 
     # Map translated text back into blocks
     for block, translated in zip(layout.blocks, translated_texts):
-        block.text = translated
+        block.replace_text(translated)
 
     # Render all three formats
     plaintext = render_plaintext(layout.blocks)

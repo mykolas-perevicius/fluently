@@ -348,8 +348,11 @@ def detect_language(
     if not texts:
         return default
 
+    # FastText raises ValueError on any input that contains a newline
+    single_line = [" ".join(text.split()) for text in texts]
+
     # Get top 3 predictions for each text to gather candidates
-    labels, probabilities = model.predict(texts, k=3)
+    labels, probabilities = model.predict(single_line, k=3)
 
     score_sums: defaultdict[str, float] = defaultdict(float)
 

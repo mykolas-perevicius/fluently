@@ -40,6 +40,26 @@ class LayoutBlock:
     heading_level: int = 0  # 1-3, 0 = not heading
     indent_level: int = 0
 
+    def replace_text(self, text: str) -> None:
+        """Swap in translated text.
+
+        The Markdown and LaTeX renderers print span text, so the spans have to
+        change too. Word positions don't survive translation, so bold/italic is
+        kept only when the whole block had it.
+        """
+        self.text = text.strip()
+        if self.spans:
+            first = self.spans[0]
+            self.spans = [
+                TextSpan(
+                    text=self.text,
+                    font_name=first.font_name,
+                    font_size=first.font_size,
+                    is_bold=all(span.is_bold for span in self.spans),
+                    is_italic=all(span.is_italic for span in self.spans),
+                )
+            ]
+
 
 @dataclass
 class DocumentLayout:
@@ -148,9 +168,21 @@ def _detect_table_rows(
     return table_rows
 
 
-def extract_layout(pdf_bytes: bytes) -> DocumentLayout:
-    """Extract structured layout from a PDF file."""
+def extract_layout(pdf_bytes: bytes, max_pages: int | None = None) -> DocumentLayout:
+    """Extract structured layout from a PDF file.
+
+    A PDF longer than max_pages comes back with its page count and no blocks,
+    so the caller can reject it without paying for the extraction.
+    """
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.needs_pass:
+        doc.close()
+        raise ValueError("PDF is password-protected")
+    if max_pages is not None and len(doc) > max_pages:
+        page_count = len(doc)
+        doc.close()
+        return DocumentLayout(blocks=[], page_count=page_count)
+
     all_blocks: list[LayoutBlock] = []
 
     # First pass: collect all raw blocks and compute modal font size

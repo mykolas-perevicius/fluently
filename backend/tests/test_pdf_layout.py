@@ -289,3 +289,25 @@ class TestExtractLayout:
         assert len(headings) >= 1
         assert "Title Text" in headings[0].text
         assert len(paragraphs) >= 1
+
+    def test_page_limit_skips_extraction(self, multi_page_pdf: bytes):
+        page_count = extract_layout(multi_page_pdf).page_count
+        assert page_count > 1
+
+        result = extract_layout(multi_page_pdf, max_pages=page_count - 1)
+        assert result.page_count == page_count
+        assert result.blocks == []
+
+    def test_password_protected_pdf_raises_value_error(self):
+        doc = fitz.open()
+        doc.new_page().insert_text(fitz.Point(72, 80), "Secret")
+        pdf_bytes = doc.tobytes(
+            encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="user", owner_pw="owner"
+        )
+        doc.close()
+        with pytest.raises(ValueError):
+            extract_layout(pdf_bytes)
+
+    def test_corrupt_pdf_raises_runtime_error(self):
+        with pytest.raises(RuntimeError):
+            extract_layout(b"this is not a pdf")

@@ -35,14 +35,13 @@ class ImageProcessor:
             # We must re-open because img.verify() consumes the file pointer
             img = Image.open(io.BytesIO(image_bytes))
 
-            # Force RGB (Fixes transparency issues when saving as JPEG)
-            if img.mode in ("RGBA", "P"):
-                img = img.convert("RGB")
-
-            width, height = img.size
+            mime_type = f"image/{(img.format or 'jpeg').lower()}"
 
             # Only process if resizing is actually needed
-            if width > self.max_dimension or height > self.max_dimension:
+            if max(img.size) > self.max_dimension:
+                # JPEG has no alpha or palette modes
+                if img.mode != "RGB":
+                    img = img.convert("RGB")
                 img.thumbnail(
                     (self.max_dimension, self.max_dimension), Image.Resampling.LANCZOS
                 )
@@ -51,17 +50,15 @@ class ImageProcessor:
                 buffer = io.BytesIO()
                 img.save(buffer, format="JPEG", quality=85)
                 image_bytes = buffer.getvalue()
+                mime_type = "image/jpeg"
 
             # 4. Return Data URI String
-
-            mime_type = "image/jpeg"
-            if img.format:
-                mime_type = f"image/{img.format.lower()}"
-
             b64_str = base64.b64encode(image_bytes).decode("utf-8")
             return f"data:{mime_type};base64,{b64_str}"
 
-        except (UnidentifiedImageError, ValueError):
-            raise ValueError("Invalid or corrupt image data.")
+        except UnidentifiedImageError as e:
+            raise ValueError("Invalid or corrupt image data.") from e
+        except ValueError:
+            raise
         except Exception as e:
-            raise ValueError(f"Image processing failed: {str(e)}")
+            raise ValueError(f"Image processing failed: {e}") from e
