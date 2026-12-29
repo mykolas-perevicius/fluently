@@ -1,8 +1,16 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { streamTranslation, translateText } from "../services/api";
+import {
+  IncompleteTranslationError,
+  streamTranslation,
+  translatePieces,
+} from "../services/api";
+import type { SourceLanguage } from "../utils/language";
+import { splitText } from "../utils/splitText";
 
 interface UseTranslationOptions {
   debounceMs?: number;
+  /** Translate only what approve() is given, not the text as it is typed. */
+  scanFirst?: boolean;
 }
 
 interface UseTranslationReturn {
@@ -13,18 +21,24 @@ interface UseTranslationReturn {
   setSourceLanguage: (lang: string | undefined) => void;
   targetLanguage: string;
   setTargetLanguage: (lang: string) => void;
+  /** The server's finding, if the source language is left to it. */
+  detectedSource: SourceLanguage | null;
   /** True until the translation is complete; `translatedText` grows meanwhile. */
   isLoading: boolean;
+  /** `translatedText` may hold the part that arrived before the error. */
   error: string | null;
   swap: () => void;
   /** Cancels the translation, and keeps what has arrived of it. */
   stop: () => void;
+  /** Translates `safeText`, for as long as the text it was made from stands. */
+  approve: (original: string, safeText: string) => void;
+  withdrawApproval: () => void;
 }
 
 export function useTranslation(
   options: UseTranslationOptions = {},
 ): UseTranslationReturn {
-  const { debounceMs = 500 } = options;
+  const { debounceMs = 500, scanFirst = false } = options;
 
   const [sourceText, setSourceText] = useState("");
   const [translatedText, setTranslatedText] = useState("");
@@ -32,14 +46,26 @@ export function useTranslation(
     undefined,
   );
   const [targetLanguage, setTargetLanguage] = useState("es");
+  const [detectedSource, setDetectedSource] = useState<SourceLanguage | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [approved, setApproved] = useState<{ original: string; safeText: string } | null>(
+    null,
+  );
 
   const controllerRef = useRef<AbortController>(undefined);
 
+  // The only text that is ever sent. With the scan on, that is nothing until
+  // this very text has been scanned and approved.
+  let textToSend = sourceText;
+  if (scanFirst) {
+    textToSend = approved?.original === sourceText ? approved.safeText : "";
+  }
+
   useEffect(() => {
-    if (!sourceText.trim()) {
+    if (!textToSend.trim()) {
       setTranslatedText("");
+      setDetectedSource(null);
       setError(null);
       setIsLoading(false);
       return;
@@ -54,42 +80,55 @@ export function useTranslation(
       setIsLoading(true);
       setError(null);
       setTranslatedText("");
+      setDetectedSource(null);
+      const pieces = splitText(textToSend);
+      const describe = (err: unknown) =>
+        err instanceof Error ? err.message : "Translation failed";
       try {
-        let received = "";
         await streamTranslation(
-          sourceText,
+          pieces,
           targetLanguage,
           sourceLanguage,
-          (delta) => {
-            if (signal.aborted) return;
-            received += delta;
-            setTranslatedText(received);
+          {
+            onSource: (source) => {
+              if (!signal.aborted) setDetectedSource(source);
+            },
+            onProgress: (translation) => {
+              if (!signal.aborted) setTranslatedText(translation);
+            },
           },
           signal,
         );
-      } catch {
+      } catch (streamError) {
         if (signal.aborted) return;
+        if (streamError instanceof IncompleteTranslationError) {
+          // Asking again would end the same way
+          setError(streamError.message);
+          setIsLoading(false);
+          return;
+        }
         // Something in between may not support streaming, or the model stopped
         // partway. Ask once more, for the whole text.
         setTranslatedText("");
         try {
-          const result = await translateText(
-            [sourceText],
+          const result = await translatePieces(
+            pieces,
             targetLanguage,
             sourceLanguage,
             signal,
           );
           if (signal.aborted) return;
-          setTranslatedText(result[0] ?? "");
+          setTranslatedText(result);
         } catch (err) {
           if (signal.aborted) return;
-          setError(err instanceof Error ? err.message : "Translation failed");
+          setError(describe(err));
         }
       }
       if (!signal.aborted) setIsLoading(false);
     };
 
-    const timer = setTimeout(translate, debounceMs);
+    // Nobody types into an approved text, so there is nothing to wait for
+    const timer = setTimeout(translate, scanFirst ? 0 : debounceMs);
 
     // Runs on any change to the text or languages, which makes whatever is
     // still on its way out of date
@@ -97,12 +136,20 @@ export function useTranslation(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [sourceText, sourceLanguage, targetLanguage, debounceMs]);
+    // `approved`: approving the same text again translates it again
+  }, [textToSend, approved, scanFirst, sourceLanguage, targetLanguage, debounceMs]);
 
   const stop = useCallback(() => {
     controllerRef.current?.abort();
     setIsLoading(false);
   }, []);
+
+  const withdrawApproval = useCallback(() => setApproved(null), []);
+
+  const approve = useCallback(
+    (original: string, safeText: string) => setApproved({ original, safeText }),
+    [],
+  );
 
   const swap = useCallback(() => {
     if (!sourceLanguage) return; // can't swap if source is auto-detect
@@ -124,9 +171,12 @@ export function useTranslation(
     setSourceLanguage,
     targetLanguage,
     setTargetLanguage,
+    detectedSource,
     isLoading,
     error,
     swap,
     stop,
+    approve,
+    withdrawApproval,
   };
 }

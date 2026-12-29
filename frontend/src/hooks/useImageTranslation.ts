@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { translateImage } from "../services/api";
+import type { SourceLanguage } from "../utils/language";
 
 const HANDWRITTEN_MIN_DISPLAY_MS = 6000;
 
@@ -12,6 +13,7 @@ export function useImageTranslation(
   const [imageBase64, setImageBase64] = useState<string | null>(null);
   const [translatedText, setTranslatedText] = useState("");
   const [textType, setTextType] = useState<string | null>(null);
+  const [detectedSource, setDetectedSource] = useState<SourceLanguage | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const delayTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -43,6 +45,7 @@ export function useImageTranslation(
     setImageBase64(null);
     setTranslatedText("");
     setTextType(null);
+    setDetectedSource(null);
     setError(null);
     setIsProcessing(false);
   }, []);
@@ -57,12 +60,14 @@ export function useImageTranslation(
     setError(null);
     setTranslatedText("");
     setTextType(null);
+    setDetectedSource(null);
 
     translateImage(imageBase64, targetLanguage, sourceLanguage)
       .then((result) => {
         if (cancelled) return;
 
         setTextType(result.textType);
+        if (!sourceLanguage) setDetectedSource(result.source);
 
         // For handwritten text, add deliberate delay (2x perceived time)
         if (result.textType === "handwritten") {
@@ -97,6 +102,7 @@ export function useImageTranslation(
     imagePreview,
     translatedText,
     textType,
+    detectedSource,
     isProcessing,
     error,
     handleFileSelect,

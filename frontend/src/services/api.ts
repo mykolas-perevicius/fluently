@@ -5,6 +5,10 @@
  * In production, set VITE_API_URL to the backend URL.
  */
 
+import type { FormattedDocumentOutput, PIIEntity, RedactionStrategy } from "../types";
+import type { SourceLanguage } from "../utils/language";
+import type { Piece } from "../utils/splitText";
+
 const BASE_URL = import.meta.env.VITE_API_URL ?? "/api";
 
 class ApiError extends Error {
@@ -72,33 +76,24 @@ export async function translateText(
   });
 }
 
-type StreamEvent =
-  | { index: number; delta: string }
-  | { done: true }
-  | { error: string };
+/** The model stopped before the end. What has arrived is right, but not all. */
+export class IncompleteTranslationError extends Error {}
+
+interface StreamEvent {
+  error?: string;
+  incomplete?: boolean;
+  done?: boolean;
+  source?: SourceLanguage;
+}
 
 /**
- * Translate one text, passing on each piece as the model writes it.
- * Resolves once the translation is complete, and throws if it stops before that.
+ * Passes on the server-sent events of a reply, up to and including the one that
+ * says it is done. Throws if the translation stops before that.
  */
-export async function streamTranslation(
-  text: string,
-  targetLanguageCode: string,
-  sourceLanguageCode: string | undefined,
-  onDelta: (delta: string) => void,
-  signal?: AbortSignal,
+async function readEvents<T extends StreamEvent>(
+  res: Response,
+  onEvent: (event: T) => void,
 ): Promise<void> {
-  const res = await fetch(`${BASE_URL}/translate/stream`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    signal,
-    body: JSON.stringify({
-      contents: [text],
-      targetLanguageCode,
-      ...(sourceLanguageCode && { sourceLanguageCode }),
-    }),
-  });
-
   if (!res.ok || !res.body) {
     throw await toApiError(res);
   }
@@ -117,12 +112,98 @@ export async function streamTranslation(
     buffer = events.pop() ?? "";
 
     for (const event of events) {
-      const data = JSON.parse(event.replace(/^data: /, "")) as StreamEvent;
-      if ("error" in data) throw new Error(data.error);
-      if ("done" in data) return;
-      onDelta(data.delta);
+      const data = JSON.parse(event.replace(/^data: /, "")) as T;
+      if (data.error) {
+        throw data.incomplete
+          ? new IncompleteTranslationError(data.error)
+          : new Error(data.error);
+      }
+      onEvent(data);
+      if (data.done) return;
     }
   }
+}
+
+/** The API takes this many texts per request. */
+const MAX_TEXTS = 50;
+
+interface TextHandlers {
+  /** Only called if no source language was given. */
+  onSource?: (source: SourceLanguage) => void;
+  /** The translation so far, and how many of the pieces are finished. */
+  onProgress: (translation: string, completed: number) => void;
+}
+
+/**
+ * Translate pieces of a text one after another, passing on the translation as
+ * the model writes it. Resolves once it is complete, and throws if it stops
+ * before that.
+ */
+export async function streamTranslation(
+  pieces: Piece[],
+  targetLanguageCode: string,
+  sourceLanguageCode: string | undefined,
+  { onSource, onProgress }: TextHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  let translation = "";
+  let current = 0;
+  let source = sourceLanguageCode;
+
+  const moveTo = (piece: number) => {
+    for (; current < piece; current++) translation += pieces[current]!.after;
+  };
+
+  for (let start = 0; start < pieces.length; start += MAX_TEXTS) {
+    const res = await fetch(`${BASE_URL}/translate/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify({
+        contents: pieces.slice(start, start + MAX_TEXTS).map((p) => p.text),
+        targetLanguageCode,
+        ...(source && { sourceLanguageCode: source }),
+      }),
+    });
+
+    await readEvents<StreamEvent & { index?: number; delta?: string }>(res, (event) => {
+      if (event.source) {
+        // The rest is in the same language, whatever it looks like by itself
+        source = event.source.code;
+        onSource?.(event.source);
+      }
+      if (event.index !== undefined) {
+        moveTo(start + event.index);
+        translation += event.delta ?? "";
+        onProgress(translation, current);
+      }
+    });
+    moveTo(Math.min(start + MAX_TEXTS, pieces.length));
+    onProgress(translation, current);
+  }
+}
+
+/** The same without streaming, for when something in between doesn't support it. */
+export async function translatePieces(
+  pieces: Piece[],
+  targetLanguageCode: string,
+  sourceLanguageCode?: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  let translation = "";
+  for (let start = 0; start < pieces.length; start += MAX_TEXTS) {
+    const batch = pieces.slice(start, start + MAX_TEXTS);
+    const results = await translateText(
+      batch.map((p) => p.text),
+      targetLanguageCode,
+      sourceLanguageCode,
+      signal,
+    );
+    batch.forEach((piece, i) => {
+      translation += (results[i] ?? "") + piece.after;
+    });
+  }
+  return translation;
 }
 
 /**
@@ -133,7 +214,7 @@ export async function translateImage(
   imageBase64: string,
   targetLanguageCode: string,
   sourceLanguageCode?: string,
-): Promise<{ text: string; textType: string }> {
+): Promise<{ text: string; textType: string; source: SourceLanguage | null }> {
   const res = await fetch(`${BASE_URL}/translate/image`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -150,54 +231,38 @@ export async function translateImage(
 
   const text = await res.json() as string;
   const textType = res.headers.get("X-Text-Type") ?? "printed";
-  return { text, textType };
+  const detected = res.headers.get("X-Detected-Language");
+  return { text, textType, source: detected ? { code: detected, detected: true } : null };
+}
+
+interface DocumentHandlers {
+  onSource?: (source: SourceLanguage) => void;
+  /** The pages so far, as plain text, and how many of them are finished. */
+  onProgress: (translation: string, completed: number, total: number) => void;
+}
+
+interface DocumentEvent extends StreamEvent {
+  pages?: number;
+  page?: number;
+  text?: string;
+  plaintext: string;
+  markdown: string;
+  latex: string;
+  page_count: number;
+  block_count: number;
 }
 
 /**
- * Translate a document by chunking text and sending each chunk through the text endpoint.
- * Calls onProgress after each chunk completes.
- */
-export async function translateDocument(
-  chunks: string[],
-  targetLanguageCode: string,
-  sourceLanguageCode?: string,
-  onProgress?: (completed: number, total: number) => void,
-  signal?: AbortSignal,
-): Promise<string[]> {
-  const results: string[] = [];
-
-  for (const [i, chunk] of chunks.entries()) {
-    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-
-    const result = await translateText(
-      [chunk],
-      targetLanguageCode,
-      sourceLanguageCode,
-      signal,
-    );
-    results.push(result[0] ?? "");
-    onProgress?.(i + 1, chunks.length);
-  }
-
-  return results;
-}
-
-/**
- * Translate a PDF document with formatting preservation.
+ * Translate a PDF document with formatting preservation, page by page.
  * Uses the backend's PyMuPDF layout extraction + format renderers.
  */
 export async function translateDocumentFormatted(
   file: File,
   targetLanguageCode: string,
-  sourceLanguageCode?: string,
+  sourceLanguageCode: string | undefined,
+  { onSource, onProgress }: DocumentHandlers,
   signal?: AbortSignal,
-): Promise<{
-  plaintext: string;
-  markdown: string;
-  latex: string;
-  pageCount: number;
-  blockCount: number;
-}> {
+): Promise<FormattedDocumentOutput> {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("target_language_code", targetLanguageCode);
@@ -205,40 +270,54 @@ export async function translateDocumentFormatted(
     formData.append("source_language_code", sourceLanguageCode);
   }
 
-  const res = await fetch(`${BASE_URL}/translate/document`, {
+  const res = await fetch(`${BASE_URL}/translate/document/stream`, {
     method: "POST",
     body: formData,
     signal,
   });
 
-  if (!res.ok) {
-    throw await toApiError(res);
-  }
+  const pages: string[] = [];
+  let total = 0;
+  let output!: FormattedDocumentOutput;
+  await readEvents<DocumentEvent>(res, (event) => {
+    if (event.source && !sourceLanguageCode) onSource?.(event.source);
+    if (event.pages !== undefined) {
+      total = event.pages;
+      onProgress("", 0, total);
+    }
+    if (event.page !== undefined) {
+      pages.push(event.text ?? "");
+      onProgress(pages.join("\n"), event.page, total);
+    }
+    if (event.done) {
+      output = {
+        plaintext: event.plaintext,
+        markdown: event.markdown,
+        latex: event.latex,
+        pageCount: event.page_count,
+        blockCount: event.block_count,
+      };
+    }
+  });
+  return output;
+}
 
-  const data = await res.json();
-  return {
-    plaintext: data.plaintext,
-    markdown: data.markdown,
-    latex: data.latex,
-    pageCount: data.page_count,
-    blockCount: data.block_count,
-  };
+/**
+ * Whether the scan would send the original text to another computer, and
+ * whether the server allows that.
+ */
+export async function scanStatus(): Promise<{
+  model_is_local: boolean;
+  scan_allowed: boolean;
+}> {
+  return request("/pii/status");
 }
 
 /**
  * Detect PII entities in text.
  */
-export async function detectPII(
-  text: string,
-): Promise<{
-  entities: Array<{
-    type: string;
-    value: string;
-    start: number;
-    end: number;
-    confidence: number;
-    source: "regex" | "llm";
-  }>;
+export async function detectPII(text: string): Promise<{
+  entities: PIIEntity[];
   /** The AI pass was incomplete: names, addresses and the like may be missing. */
   degraded: boolean;
 }> {
@@ -253,15 +332,8 @@ export async function detectPII(
  */
 export async function redactPII(
   text: string,
-  entities: Array<{
-    type: string;
-    value: string;
-    start: number;
-    end: number;
-    confidence: number;
-    source: string;
-  }>,
-  strategy: "mask" | "asterisk" | "synthetic" = "mask",
+  entities: PIIEntity[],
+  strategy: RedactionStrategy = "mask",
 ): Promise<{ redacted_text: string; redaction_count: number }> {
   return request("/pii/redact", {
     method: "POST",

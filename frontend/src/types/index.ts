@@ -66,6 +66,8 @@ export interface PIIEntity {
   end: number;
   confidence: number;
   source: "regex" | "llm";
+  /** May be something else, like "Annual" for the name "Ann". */
+  uncertain?: boolean;
 }
 
 export type RedactionStrategy = "mask" | "asterisk" | "synthetic";

@@ -2,16 +2,21 @@ import { useState, useRef, useEffect } from "react";
 import { useTranslation } from "../hooks/useTranslation";
 import { useImageTranslation } from "../hooks/useImageTranslation";
 import { useDocumentTranslation } from "../hooks/useDocumentTranslation";
+import { usePIIDetection } from "../hooks/usePIIDetection";
 import { LanguageSelector } from "./LanguageSelector";
 import { ImageTranslatePanel } from "./ImageTranslatePanel";
 import { DocumentTranslatePanel } from "./DocumentTranslatePanel";
+import { PIIReview, PIIStatus, PIIToggle } from "./PIIScan";
 import { COMMON_LANGUAGES } from "../types";
-
-const MAX_CHARS = 5000;
+import { describeSource } from "../utils/language";
 
 type Tab = "text" | "image" | "document";
 
 export function TranslatePage() {
+  // Both live here, so that a tab doesn't come back with its scan switched off
+  const textScan = usePIIDetection();
+  const documentScan = usePIIDetection();
+
   const {
     sourceText,
     setSourceText,
@@ -24,7 +29,10 @@ export function TranslatePage() {
     error,
     swap,
     stop,
-  } = useTranslation();
+    detectedSource,
+    approve,
+    withdrawApproval,
+  } = useTranslation({ scanFirst: textScan.isEnabled });
 
   const imageTranslation = useImageTranslation(targetLanguage, sourceLanguage);
   const documentTranslation = useDocumentTranslation(targetLanguage, sourceLanguage);
@@ -41,6 +49,26 @@ export function TranslatePage() {
       el.style.height = Math.max(160, el.scrollHeight) + "px";
     }
   }, [sourceText]);
+
+  // What a scan found belongs to the text as it was
+  const { reset: resetTextScan } = textScan;
+  useEffect(() => resetTextScan(), [sourceText, resetTextScan]);
+
+  const handleScan = async () => {
+    const safeText = await textScan.scan(sourceText);
+    if (safeText !== null) approve(sourceText, safeText);
+  };
+
+  const handleReviewed = async () => {
+    const safeText = await textScan.redact(sourceText);
+    if (safeText !== null) approve(sourceText, safeText);
+  };
+
+  const source = {
+    text: detectedSource,
+    image: imageTranslation.detectedSource,
+    document: documentTranslation.detectedSource,
+  }[activeTab];
 
   const handleCopy = async () => {
     if (translatedText) {
@@ -149,6 +177,16 @@ export function TranslatePage() {
           />
         </div>
 
+        {source && sourceLanguage === undefined && (
+          <span
+            data-testid="detected-language"
+            role="status"
+            className={`text-xs font-medium ${source.detected ? "text-accent-cyan/80" : "text-amber-300"}`}
+          >
+            {describeSource(source)}
+          </span>
+        )}
+
         {/* Auto-detecting status (image mode only) */}
         {activeTab === "image" &&
           imageTranslation.isProcessing &&
@@ -199,12 +237,11 @@ export function TranslatePage() {
               ref={textareaRef}
               data-testid="source-textarea"
               value={sourceText}
-              onChange={(e) => {
-                if (e.target.value.length <= MAX_CHARS) {
-                  setSourceText(e.target.value);
-                }
-              }}
+              onChange={(e) => setSourceText(e.target.value)}
               placeholder="Type or paste text to translate..."
+              // Some browsers check spelling, or keep what was typed, elsewhere
+              spellCheck={false}
+              autoComplete="off"
               className="
                 w-full bg-transparent resize-none text-[17px] leading-relaxed
                 text-white placeholder:text-slate-600
@@ -217,7 +254,32 @@ export function TranslatePage() {
               data-testid="char-count"
               className="text-right text-[11px] text-slate-400/60 font-display mt-1"
             >
-              {sourceText.length}/{MAX_CHARS}
+              {sourceText.length.toLocaleString("en-US")} characters
+            </div>
+
+            <div className="flex flex-col gap-3 mt-3">
+              <PIIToggle pii={textScan} onChange={withdrawApproval} />
+
+              {textScan.isEnabled && textScan.needsReview && (
+                <PIIReview pii={textScan} onConfirm={handleReviewed} />
+              )}
+
+              <PIIStatus pii={textScan} />
+
+              {textScan.isEnabled &&
+                !textScan.needsReview &&
+                !textScan.isDetecting &&
+                !isLoading &&
+                sourceText.trim() && (
+                  <button
+                    data-testid="scan-button"
+                    onClick={handleScan}
+                    disabled={textScan.target?.isAllowed === false}
+                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-accent-cyan to-accent-purple text-white text-sm font-display font-semibold hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                  >
+                    Scan & Translate
+                  </button>
+                )}
             </div>
           </div>
 
@@ -242,15 +304,17 @@ export function TranslatePage() {
               aria-busy={isLoading}
               className="min-h-[120px]"
             >
-              {error ? (
+              {error && (
                 <div
                   data-testid="error-message"
-                  className="text-red-400 text-sm"
+                  role="alert"
+                  className="text-red-400 text-sm mb-3"
                 >
                   {error}
                 </div>
-              ) : translatedText ? (
-                <p className="text-[17px] leading-relaxed text-white whitespace-pre-wrap">
+              )}
+              {translatedText ? (
+                <p className="text-[17px] leading-relaxed text-white whitespace-pre-wrap break-words">
                   {translatedText}
                   {isLoading && (
                     <span className="inline-block w-0.5 h-5 ml-0.5 align-text-bottom bg-accent-purple animate-pulse" />
@@ -264,9 +328,11 @@ export function TranslatePage() {
                   <div className="w-4 h-4 border-2 border-accent-purple border-t-transparent rounded-full animate-spin" />
                   <span className="text-sm font-display">Translating...</span>
                 </div>
-              ) : (
+              ) : !error && (
                 <p className="text-[17px] leading-relaxed text-slate-600">
-                  Translation will appear here
+                  {textScan.isEnabled
+                    ? "Nothing is translated until you scan the text"
+                    : "Translation will appear here"}
                 </p>
               )}
             </div>
@@ -366,7 +432,7 @@ export function TranslatePage() {
       )}
 
       {activeTab === "document" && (
-        <DocumentTranslatePanel {...documentTranslation} />
+        <DocumentTranslatePanel {...documentTranslation} pii={documentScan} />
       )}
     </div>
   );

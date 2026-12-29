@@ -50,6 +50,14 @@ export function deferred<T>() {
   return { promise, resolve };
 }
 
+/** A finished reply from /translate/stream. */
+export function translated(...texts: string[]): Response {
+  const stream = eventStream();
+  stream.send(...texts.map((delta, index) => ({ index, delta })), { done: true });
+  stream.close();
+  return stream.response;
+}
+
 /** A reply from /translate/stream, sent piece by piece. */
 export function eventStream() {
   let controller!: ReadableStreamDefaultController<Uint8Array>;

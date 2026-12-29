@@ -47,11 +47,18 @@ async function extractPlainText(file: File): Promise<string> {
   return file.text();
 }
 
+const BLOCKS =
+  "address, article, aside, blockquote, br, caption, dd, div, dt, figcaption, footer, " +
+  "h1, h2, h3, h4, h5, h6, header, hr, li, main, nav, option, p, pre, section, td, th, tr, title";
+
 async function extractHtml(file: File): Promise<string> {
   const html = await file.text();
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, "text/html");
-  return doc.body.textContent?.trim() ?? "";
+  doc.querySelectorAll("script, style, noscript, template").forEach((el) => el.remove());
+  // Otherwise "<td>Ann</td><td>Lee</td>" becomes "AnnLee"
+  doc.querySelectorAll(BLOCKS).forEach((el) => el.after("\n"));
+  return (doc.body.textContent ?? "").replace(/[^\S\n]*\n\s*\n/g, "\n\n").trim();
 }
 
 export async function extractDocument(file: File): Promise<ExtractionResult> {

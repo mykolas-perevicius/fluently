@@ -1,8 +1,9 @@
 import { useState, useRef, useCallback } from "react";
 import { ALL_EXTENSIONS } from "../utils/documentExtractor";
 import type { DocumentTranslationState } from "../hooks/useDocumentTranslation";
-import { usePIIDetection } from "../hooks/usePIIDetection";
+import type { PIIDetectionState } from "../hooks/usePIIDetection";
 import type { OutputFormat } from "../types";
+import { PIIReview, PIIStatus, PIIToggle } from "./PIIScan";
 
 const ACCEPT = ALL_EXTENSIONS.join(",");
 
@@ -22,12 +23,6 @@ const FORMAT_TABS: { id: OutputFormat; label: string; ext: string }[] = [
   { id: "latex", label: "LaTeX", ext: ".tex" },
 ];
 
-const STRATEGY_OPTIONS = [
-  { value: "mask" as const, label: "Mask ([EMAIL])" },
-  { value: "asterisk" as const, label: "Asterisk (****)" },
-  { value: "synthetic" as const, label: "Synthetic (fake data)" },
-];
-
 function downloadFile(content: string, filename: string) {
   const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -38,11 +33,16 @@ function downloadFile(content: string, filename: string) {
   URL.revokeObjectURL(url);
 }
 
-export function DocumentTranslatePanel(props: DocumentTranslationState) {
+interface DocumentTranslatePanelProps extends DocumentTranslationState {
+  pii: PIIDetectionState;
+}
+
+export function DocumentTranslatePanel(props: DocumentTranslatePanelProps) {
   const {
     file,
     extraction,
     translatedText,
+    isPartial,
     isExtracting,
     isTranslating,
     error,
@@ -50,14 +50,15 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
     handleFileSelect,
     removeFile,
     translate,
+    stop,
+    clearTranslation,
     isPdf,
     formattedOutput,
     activeFormat,
     setActiveFormat,
     translateFormatted,
+    pii,
   } = props;
-
-  const pii = usePIIDetection();
 
   const [isDragging, setIsDragging] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -121,27 +122,27 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
     downloadFile(content, `${baseName}-translated${tab?.ext ?? ".txt"}`);
   };
 
+  const text = extraction?.text ?? "";
+
   const handleTranslate = async () => {
-    if (pii.isEnabled && extraction?.text) {
-      const scan = await pii.detect(extraction.text);
-      // Scan failed: don't translate. Entities found or scan incomplete: the user reviews first.
-      if (!scan || scan.degraded || scan.entities.length > 0) return;
-    }
-    translate();
+    if (!pii.isEnabled) return translate();
+    clearTranslation();
+    // Null: the scan failed, or the user has to look at what it found first
+    const safeText = await pii.scan(text);
+    if (safeText !== null) translate(safeText);
   };
 
-  const handleTranslateWithPII = async () => {
-    // User has reviewed PII entities and confirmed — redact then translate
-    if (!extraction?.text) return;
-    const redacted = await pii.redact(extraction.text);
-    if (redacted !== null) translate(redacted);
+  const handleReviewed = async () => {
+    const safeText = await pii.redact(text);
+    if (safeText !== null) translate(safeText);
   };
 
   const isSupported = extraction?.supported ?? true;
-  const hasText = extraction?.text?.trim();
+  const hasText = text.trim() !== "";
   const isProcessing = isExtracting || isTranslating;
+  const isIdle = hasText && isSupported && !isProcessing && !pii.isDetecting;
+  const hasOutput = translatedText !== "" || formattedOutput !== null;
   const progressPct = progress ? Math.round((progress.completed / progress.total) * 100) : 0;
-  const showPIIReview = pii.isEnabled && (pii.entities.length > 0 || pii.isDegraded) && !isTranslating && !translatedText && !formattedOutput;
 
   return (
     <div className="flex flex-col gap-4">
@@ -156,7 +157,7 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
             : isTranslating
               ? `Translating... ${progress ? `${progressPct}%` : ""}`
               : pii.isDetecting
-                ? "Scanning for PII..."
+                ? "Scanning for personal data..."
                 : "Upload a document to extract and translate its text."}
         </p>
       </div>
@@ -242,6 +243,7 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
               </div>
               <button
                 onClick={() => { pii.reset(); removeFile(); }}
+                aria-label="Remove file"
                 className="w-7 h-7 rounded-full bg-[#1F2937] flex items-center justify-center text-slate-400 hover:text-white hover:bg-[#374151] transition-colors"
               >
                 <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
@@ -263,150 +265,66 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
               </div>
             )}
 
-            {/* PII Toggle */}
-            {hasText && isSupported && !isProcessing && !translatedText && !formattedOutput && (
-              <label className="flex items-center gap-3 mb-3 cursor-pointer select-none">
-                <div
-                  onClick={() => { pii.setIsEnabled(!pii.isEnabled); pii.reset(); }}
-                  className={`
-                    relative w-10 h-5 rounded-full transition-colors duration-200
-                    ${pii.isEnabled ? "bg-accent-cyan" : "bg-[#374151]"}
-                  `}
-                >
-                  <div
-                    className={`
-                      absolute top-0.5 w-4 h-4 rounded-full bg-white transition-transform duration-200
-                      ${pii.isEnabled ? "translate-x-5" : "translate-x-0.5"}
-                    `}
-                  />
-                </div>
-                <span className="text-sm text-slate-300 font-display">
-                  Scan for PII before translating
-                </span>
-              </label>
-            )}
+            <div className="flex flex-col gap-3 mt-auto">
+              {isIdle && <PIIToggle pii={pii} onChange={clearTranslation} />}
 
-            {/* PII Entity Review */}
-            {showPIIReview && (
-              <div className="rounded-xl bg-[#0D1117] border border-amber-500/20 p-4 mb-4">
-                <div className="flex items-center justify-between mb-3">
-                  <p className="text-xs font-display font-medium tracking-wider uppercase text-amber-400">
-                    PII Detected ({pii.entities.length})
-                  </p>
-                  <div className="flex gap-2">
+              {isIdle && pii.needsReview && <PIIReview pii={pii} onConfirm={handleReviewed} />}
+
+              <PIIStatus pii={pii} />
+
+              {/* Translate buttons */}
+              {isIdle && !pii.needsReview && (
+                <div className="flex flex-col gap-2">
+                  <button
+                    onClick={handleTranslate}
+                    disabled={pii.isEnabled && pii.target?.isAllowed === false}
+                    className="w-full py-3 rounded-xl bg-gradient-to-r from-accent-cyan to-accent-purple text-white text-sm font-display font-semibold hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                  >
+                    {pii.isEnabled ? "Scan & Translate" : hasOutput ? "Translate Again" : "Translate Document"}
+                  </button>
+
+                  {/* Formatted translate (PDF only). It sends the original file, so nothing can be redacted */}
+                  {isPdf && !pii.isEnabled && (
                     <button
-                      onClick={pii.selectAll}
-                      className="text-[10px] px-2 py-0.5 rounded bg-[#1F2937] text-slate-400 hover:text-white transition-colors"
+                      onClick={translateFormatted}
+                      className="w-full py-3 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white text-sm font-display font-semibold hover:brightness-110 transition-all flex items-center justify-center gap-2"
                     >
-                      All
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                      </svg>
+                      Translate with Formatting
                     </button>
-                    <button
-                      onClick={pii.deselectAll}
-                      className="text-[10px] px-2 py-0.5 rounded bg-[#1F2937] text-slate-400 hover:text-white transition-colors"
-                    >
-                      None
-                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Progress bar */}
+              {isTranslating && progress && (
+                <div>
+                  <div className="flex justify-between text-xs text-slate-400 mb-2">
+                    <span>Translating...</span>
+                    <span>{progress.completed}/{progress.total} {progress.unit}</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-[#1F2937] overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-accent-cyan to-accent-purple transition-all duration-300"
+                      style={{ width: `${progressPct}%` }}
+                    />
                   </div>
                 </div>
+              )}
 
-                {pii.isDegraded && (
-                  <p role="alert" className="text-sm text-amber-300 mb-3">
-                    Names may be missing from this scan. Check the text yourself before translating.
-                  </p>
-                )}
-
-                <div className="max-h-[120px] overflow-y-auto space-y-1.5 mb-3">
-                  {pii.entities.map((entity, i) => (
-                    <label key={i} className="flex items-center gap-2 cursor-pointer text-sm">
-                      <input
-                        type="checkbox"
-                        checked={pii.selectedEntities.includes(entity)}
-                        onChange={() => pii.toggleEntity(i)}
-                        className="rounded border-[#374151] bg-[#1F2937] text-accent-cyan focus:ring-accent-cyan/50"
-                      />
-                      <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-500/10 text-amber-400 font-medium uppercase">
-                        {entity.type}
-                      </span>
-                      <span className="text-slate-300 truncate">{entity.value}</span>
-                      <span className="text-[10px] text-slate-500 ml-auto">
-                        {Math.round(entity.confidence * 100)}%
-                      </span>
-                    </label>
-                  ))}
-                </div>
-
-                {/* Strategy selector */}
-                <div className="flex items-center gap-2 mb-3">
-                  <span className="text-xs text-slate-400">Redaction:</span>
-                  <select
-                    value={pii.strategy}
-                    onChange={(e) => pii.setStrategy(e.target.value as typeof pii.strategy)}
-                    className="text-xs bg-[#1F2937] border border-[#374151] text-slate-300 rounded-lg px-2 py-1 focus:outline-none focus:border-accent-cyan/50"
-                  >
-                    {STRATEGY_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
-                </div>
-
+              {isTranslating && (
                 <button
-                  onClick={handleTranslateWithPII}
-                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 text-white text-sm font-display font-semibold hover:brightness-110 transition-all"
+                  data-testid="stop-document"
+                  onClick={stop}
+                  className="w-full py-3 rounded-xl flex items-center justify-center gap-2 text-slate-300 text-sm font-display font-semibold border border-white/10 hover:bg-white/5 transition-all"
                 >
-                  {pii.entities.length === 0 ? "Translate Without Redacting" : "Redact & Translate"}
+                  <span className="w-2.5 h-2.5 rounded-sm bg-current" />
+                  Stop
                 </button>
-              </div>
-            )}
-
-            {/* Translate buttons */}
-            {hasText && isSupported && !isProcessing && !translatedText && !formattedOutput && !showPIIReview && (
-              <div className="flex flex-col gap-2">
-                {/* Standard translate */}
-                <button
-                  onClick={handleTranslate}
-                  className="w-full py-3 rounded-xl bg-gradient-to-r from-accent-cyan to-accent-purple text-white text-sm font-display font-semibold hover:brightness-110 transition-all"
-                >
-                  {pii.isEnabled && pii.entities.length === 0 ? "Scan PII & Translate" : "Translate Document"}
-                </button>
-
-                {/* Formatted translate (PDF only). It sends the original file, so PII can't be redacted */}
-                {isPdf && !pii.isEnabled && (
-                  <button
-                    onClick={translateFormatted}
-                    className="w-full py-3 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white text-sm font-display font-semibold hover:brightness-110 transition-all flex items-center justify-center gap-2"
-                  >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-                    </svg>
-                    Translate with Formatting
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Progress bar */}
-            {isTranslating && progress && (
-              <div className="mt-auto">
-                <div className="flex justify-between text-xs text-slate-400 mb-2">
-                  <span>Translating...</span>
-                  <span>{progress.completed}/{progress.total} chunks</span>
-                </div>
-                <div className="h-2 rounded-full bg-[#1F2937] overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-accent-cyan to-accent-purple transition-all duration-300"
-                    style={{ width: `${progressPct}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Formatted translation in progress (no chunk progress) */}
-            {isTranslating && !progress && (
-              <div className="flex items-center gap-2 text-slate-400 mt-auto">
-                <div className="w-4 h-4 border-2 border-violet-500 border-t-transparent rounded-full animate-spin" />
-                <span className="text-sm font-display">Extracting layout & translating...</span>
-              </div>
-            )}
+              )}
+            </div>
 
             {/* Extracting spinner */}
             {isExtracting && (
@@ -416,17 +334,6 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
               </div>
             )}
 
-            {pii.error && (
-              <p role="alert" className="text-red-400 text-sm mt-2">{pii.error}</p>
-            )}
-
-            {/* PII detecting spinner */}
-            {pii.isDetecting && (
-              <div className="flex items-center gap-2 text-slate-400 mt-auto">
-                <div className="w-4 h-4 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
-                <span className="text-sm font-display">Scanning for PII...</span>
-              </div>
-            )}
           </div>
         )}
 
@@ -447,13 +354,13 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
                 {isExtracting
                   ? "Reading and parsing your document."
                   : progress
-                    ? `Processing chunk ${progress.completed} of ${progress.total}`
-                    : "Extracting layout and translating blocks..."}
+                    ? `${progress.completed} of ${progress.total} ${progress.unit} done`
+                    : "Reading the layout."}
               </span>
               <div className="absolute w-64 h-64 rounded-full bg-accent-purple/10 blur-[100px] pointer-events-none" />
             </>
-          ) : error ? (
-            <div className="text-red-400 text-sm text-center">{error}</div>
+          ) : error && !translatedText ? (
+            <div role="alert" className="text-red-400 text-sm text-center">{error}</div>
           ) : formattedOutput ? (
             /* ── Formatted output with tabs ─────────────────────── */
             <div className="w-full flex flex-col gap-3 self-start items-start">
@@ -536,11 +443,24 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
               <span className="text-[11px] font-display font-medium tracking-[0.15em] text-accent-purple uppercase">
                 TRANSLATED DOCUMENT
               </span>
-              <div className="w-full max-h-[400px] overflow-auto">
-                <p className="text-[15px] leading-relaxed text-white whitespace-pre-wrap">
+              <div
+                data-testid="document-output"
+                aria-busy={isTranslating}
+                className="w-full max-h-[400px] overflow-auto"
+              >
+                <p className="text-[15px] leading-relaxed text-white whitespace-pre-wrap break-words">
                   {translatedText}
+                  {isTranslating && (
+                    <span className="inline-block w-0.5 h-5 ml-0.5 align-text-bottom bg-accent-purple animate-pulse" />
+                  )}
                 </p>
               </div>
+              {isPartial && (
+                <p role="status" className="text-sm text-amber-300">
+                  {error ?? "Stopped."} This is only the first part of the document.
+                </p>
+              )}
+              {!isTranslating && (
               <div className="flex justify-end w-full mt-2">
                 <button
                   onClick={handleCopy}
@@ -564,6 +484,7 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
                   )}
                 </button>
               </div>
+              )}
             </div>
           ) : (
             <>

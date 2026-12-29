@@ -1,53 +1,36 @@
 import { useState, useCallback, useRef, useMemo } from "react";
 import { extractDocument, type ExtractionResult } from "../utils/documentExtractor";
-import { translateDocument, translateDocumentFormatted } from "../services/api";
+import { streamTranslation, translateDocumentFormatted } from "../services/api";
 import type { OutputFormat, FormattedDocumentOutput } from "../types";
+import type { SourceLanguage } from "../utils/language";
+import { splitText } from "../utils/splitText";
 
-const CHUNK_SIZE = 4000;
-
-function chunkText(text: string): string[] {
-  if (text.length <= CHUNK_SIZE) return [text];
-
-  const chunks: string[] = [];
-  let remaining = text;
-
-  while (remaining.length > 0) {
-    if (remaining.length <= CHUNK_SIZE) {
-      chunks.push(remaining);
-      break;
-    }
-
-    // Find the last sentence boundary within the chunk size
-    const slice = remaining.slice(0, CHUNK_SIZE);
-    const lastSentence = Math.max(
-      slice.lastIndexOf(". "),
-      slice.lastIndexOf("! "),
-      slice.lastIndexOf("? "),
-      slice.lastIndexOf(".\n"),
-      slice.lastIndexOf("!\n"),
-      slice.lastIndexOf("?\n"),
-    );
-
-    const splitAt = lastSentence > CHUNK_SIZE * 0.3 ? lastSentence + 1 : CHUNK_SIZE;
-    chunks.push(remaining.slice(0, splitAt).trim());
-    remaining = remaining.slice(splitAt).trim();
-  }
-
-  return chunks.filter((c) => c.length > 0);
+export interface Progress {
+  completed: number;
+  total: number;
+  unit: "parts" | "pages";
 }
 
 export interface DocumentTranslationState {
   file: File | null;
   extraction: ExtractionResult | null;
+  /** Grows while the translation is on its way. */
   translatedText: string;
+  /** The translation was stopped or failed, so `translatedText` lacks the end. */
+  isPartial: boolean;
+  /** The server's finding, if the source language is left to it. */
+  detectedSource: SourceLanguage | null;
   isExtracting: boolean;
   isTranslating: boolean;
   error: string | null;
-  progress: { completed: number; total: number } | null;
+  progress: Progress | null;
   handleFileSelect: (file: File) => void;
   removeFile: () => void;
   /** Translates `text` if given (e.g. a redacted copy), else the extracted text. */
   translate: (text?: string) => void;
+  /** Cancels the translation, and keeps what has arrived of it. */
+  stop: () => void;
+  clearTranslation: () => void;
   // Formatted output (PDF only)
   isPdf: boolean;
   formattedOutput: FormattedDocumentOutput | null;
@@ -66,7 +49,9 @@ export function useDocumentTranslation(
   const [isExtracting, setIsExtracting] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [progress, setProgress] = useState<{ completed: number; total: number } | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [isPartial, setIsPartial] = useState(false);
+  const [detectedSource, setDetectedSource] = useState<SourceLanguage | null>(null);
   const [formattedOutput, setFormattedOutput] = useState<FormattedDocumentOutput | null>(null);
   const [activeFormat, setActiveFormat] = useState<OutputFormat>("plaintext");
   const abortRef = useRef<AbortController | undefined>(undefined);
@@ -77,16 +62,23 @@ export function useDocumentTranslation(
     [file],
   );
 
-  const handleFileSelect = useCallback((f: File) => {
-    // Cancel any in-flight translation
+  const clearTranslation = useCallback(() => {
     abortRef.current?.abort();
-
-    setFile(f);
     setTranslatedText("");
     setFormattedOutput(null);
-    setActiveFormat("plaintext");
+    setIsPartial(false);
+    setDetectedSource(null);
     setError(null);
     setProgress(null);
+    setIsTranslating(false);
+  }, []);
+
+  const handleFileSelect = useCallback((f: File) => {
+    clearTranslation();
+    setFile(f);
+    // Text of the file before must not be scanned or sent for this one
+    setExtraction(null);
+    setActiveFormat("plaintext");
     setIsExtracting(true);
 
     // Ignore this extraction if another file is picked, or this one removed
@@ -110,92 +102,105 @@ export function useDocumentTranslation(
       .finally(() => {
         if (run === extractionRun.current) setIsExtracting(false);
       });
-  }, []);
+  }, [clearTranslation]);
 
   const removeFile = useCallback(() => {
-    abortRef.current?.abort();
+    clearTranslation();
     extractionRun.current++;
     setFile(null);
     setExtraction(null);
-    setTranslatedText("");
-    setFormattedOutput(null);
     setActiveFormat("plaintext");
-    setError(null);
-    setProgress(null);
     setIsExtracting(false);
-    setIsTranslating(false);
-  }, []);
+  }, [clearTranslation]);
+
+  /** Runs a translation that reports through setters which end with it. */
+  const run = useCallback(
+    (
+      unit: Progress["unit"],
+      start: (
+        onSource: (source: SourceLanguage) => void,
+        onProgress: (translation: string, completed: number, total: number) => void,
+        signal: AbortSignal,
+      ) => Promise<void>,
+    ) => {
+      clearTranslation();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const { signal } = controller;
+      setIsTranslating(true);
+
+      start(
+        (source) => {
+          if (!signal.aborted) setDetectedSource(source);
+        },
+        (translation, completed, total) => {
+          if (signal.aborted) return;
+          setTranslatedText(translation);
+          setProgress({ completed, total, unit });
+        },
+        signal,
+      )
+        .catch((err) => {
+          if (signal.aborted) return;
+          setIsPartial(true);
+          setError(err instanceof Error ? err.message : "Translation failed");
+        })
+        .finally(() => {
+          if (!signal.aborted) setIsTranslating(false);
+        });
+    },
+    [clearTranslation],
+  );
 
   const translate = useCallback((text = extraction?.text) => {
     if (!text?.trim()) return;
 
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    const chunks = chunkText(text);
-    setIsTranslating(true);
-    setError(null);
-    setTranslatedText("");
-    setFormattedOutput(null);
-    setProgress({ completed: 0, total: chunks.length });
-
-    translateDocument(
-      chunks,
-      targetLanguage,
-      sourceLanguage,
-      (completed, total) => setProgress({ completed, total }),
-      controller.signal,
-    )
-      .then((results) => {
-        setTranslatedText(results.join("\n\n"));
-      })
-      .catch((err) => {
-        if (err instanceof Error && err.name === "AbortError") return;
-        setError(err instanceof Error ? err.message : "Translation failed");
-      })
-      .finally(() => {
-        if (abortRef.current === controller) setIsTranslating(false);
-      });
-  }, [extraction, targetLanguage, sourceLanguage]);
+    const pieces = splitText(text);
+    run("parts", (onSource, onProgress, signal) => {
+      onProgress("", 0, pieces.length);
+      return streamTranslation(
+        pieces,
+        targetLanguage,
+        sourceLanguage,
+        {
+          onSource,
+          onProgress: (translation, completed) =>
+            onProgress(translation, completed, pieces.length),
+        },
+        signal,
+      );
+    });
+  }, [extraction, targetLanguage, sourceLanguage, run]);
 
   const translateFormatted = useCallback(() => {
     if (!file || !isPdf) return;
 
+    run("pages", async (onSource, onProgress, signal) => {
+      const output = await translateDocumentFormatted(
+        file,
+        targetLanguage,
+        sourceLanguage,
+        { onSource, onProgress },
+        signal,
+      );
+      if (signal.aborted) return;
+      setFormattedOutput(output);
+      setTranslatedText(output.plaintext);
+    });
+  }, [file, isPdf, targetLanguage, sourceLanguage, run]);
+
+  const stop = useCallback(() => {
     abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    setIsTranslating(true);
-    setError(null);
-    setTranslatedText("");
-    setFormattedOutput(null);
-    setProgress(null);
-
-    translateDocumentFormatted(
-      file,
-      targetLanguage,
-      sourceLanguage,
-      controller.signal,
-    )
-      .then((result) => {
-        setFormattedOutput(result);
-        // Set plaintext as fallback for backward compat
-        setTranslatedText(result.plaintext);
-      })
-      .catch((err) => {
-        if (err instanceof Error && err.name === "AbortError") return;
-        setError(err instanceof Error ? err.message : "Formatted translation failed");
-      })
-      .finally(() => {
-        if (abortRef.current === controller) setIsTranslating(false);
-      });
-  }, [file, isPdf, targetLanguage, sourceLanguage]);
+    setIsPartial(true);
+    setIsTranslating(false);
+  }, []);
 
   return {
     file,
     extraction,
     translatedText,
+    isPartial,
+    detectedSource,
     isExtracting,
     isTranslating,
     error,
@@ -203,6 +208,8 @@ export function useDocumentTranslation(
     handleFileSelect,
     removeFile,
     translate,
+    stop,
+    clearTranslation,
     isPdf,
     formattedOutput,
     activeFormat,
