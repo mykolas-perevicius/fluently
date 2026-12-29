@@ -147,6 +147,15 @@ async def test_failure_midway(use_model, caplog, error, hint):
     assert SECRET not in caplog.text + json.dumps(events)
 
 
+async def test_answer_cut_off_by_a_limit_is_not_reported_as_done(use_model):
+    cut_off = SimpleNamespace(type="response.incomplete")
+    model = use_model(FakeModel(["Hel", cut_off], ["never", DONE]))
+    events = await _stream(["Bonjour", "Salut"])
+    assert {"done": True} not in events
+    assert "error" in events[-1]
+    assert len(model.inputs) == 1
+
+
 async def test_model_down(use_model):
     use_model(FakeModel(openai.APIConnectionError(request=MODEL_REQUEST)))
     [event] = await _stream(["Bonjour"])

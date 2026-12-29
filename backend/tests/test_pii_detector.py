@@ -26,7 +26,7 @@ from utils.pii_detector import (
     detect_pii,
     merge_overlapping,
 )
-from utils.pii_redactor import redact_text
+from utils.pii_redactor import RedactionStrategy, redact_text
 
 # ── Helpers ───────────────────────────────────────────────────────────
 
@@ -416,3 +416,32 @@ class TestLLMScan:
         scan = await detect_pii("Nothing here.", _client(lambda _: "```json\n[]\n```"))
         assert scan.entities == []
         assert not scan.degraded
+
+    @pytest.mark.parametrize("value", ["", "  ", "\n", "\u200b", "\u00a0", "…"])
+    async def test_blank_finding_is_not_a_clean_scan(self, value):
+        """The model saw something and didn't say what, so names may be missing."""
+        reply = json.dumps([{"type": "PERSON_NAME", "value": value}])
+        scan = await detect_pii("Ann Lee called.", _client(lambda _: reply))
+        assert scan.entities == []
+        assert scan.degraded
+
+    @pytest.mark.parametrize(
+        "label", ["Ann Lee", "PERSON_NAME: Ann Lee", "ann lee", "[Ann Lee]"]
+    )
+    async def test_label_made_up_by_the_model_does_not_reach_the_mask(self, label):
+        reply = json.dumps([{"type": label, "value": "Ann Lee"}])
+        text = "Ann Lee called."
+        scan = await detect_pii(text, _client(lambda _: reply))
+        assert redact_text(text, scan.entities) == "[UNKNOWN] called."
+        # The same label sent straight to the redactor
+        raw = _entity(label, "Ann Lee", 0, 7)
+        assert redact_text(text, [raw]) == "[UNKNOWN] called."
+        assert (
+            redact_text(text, [raw], RedactionStrategy.SYNTHETIC) == "[UNKNOWN] called."
+        )
+
+    async def test_name_inside_a_joined_word_is_found_too(self):
+        """It used to be looked for only if the name never stood alone."""
+        text = "Ann called. See Annsfile and scan_Ann2.pdf."
+        scan = await detect_pii(text, _client(_finds("Ann")))
+        assert "Ann" not in redact_text(text, scan.entities)

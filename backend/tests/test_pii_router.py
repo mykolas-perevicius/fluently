@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+import config
 from dependencies import State, get_state
 from main import app
 
@@ -176,6 +177,16 @@ class TestPIIDetect:
         assert len(person_entities) >= 1
         assert person_entities[0]["value"] == "John Smith"
         assert person_entities[0]["source"] == "llm"
+
+
+class TestModelAddress:
+    """The scan sends the original text, so by default only to this computer."""
+
+    async def test_remote_model_gets_nothing(self, client, mock_state, monkeypatch):
+        monkeypatch.setattr(config, "LLM_BASE_URL", "http://gpu.example.com:11434/v1/")
+        response = await client.post("/pii/detect", json={"text": "Ann Lee called."})
+        mock_state.translation_model.responses.create.assert_not_called()
+        assert response.status_code == 403
 
 
 # ── POST /pii/redact ─────────────────────────────────────────────────

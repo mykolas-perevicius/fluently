@@ -98,6 +98,15 @@ class TestText:
         assert sent.endswith("Bonjour\ntout le monde")
 
 
+    async def test_cut_off_translation_is_an_error(self, state):
+        state.translation_model.responses.create.return_value = SimpleNamespace(
+            output_text="TRANS", status="incomplete"
+        )
+        body = router.TranslationRequest(contents=["Bonjour"], targetLanguageCode="en")
+        with pytest.raises(Exception, match="(?i)incomplete"):
+            await router.translate(body, state, LanguageCode.en)
+
+
 class TestDocument:
     async def test_every_format_holds_the_translation(self, state):
         layout = DocumentLayout(
@@ -118,6 +127,7 @@ class TestDocument:
         with pytest.raises(HTTPException) as exc:
             await _translate_document(state, **codes)
         assert exc.value.status_code == 400
+        assert "nope" not in exc.value.detail
 
     @pytest.mark.parametrize(
         "error", [RuntimeError("Failed to open stream"), ValueError("encrypted")]
