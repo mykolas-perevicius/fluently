@@ -23,6 +23,7 @@ export function TranslatePage() {
     isLoading,
     error,
     swap,
+    stop,
   } = useTranslation();
 
   const imageTranslation = useImageTranslation(targetLanguage, sourceLanguage);
@@ -236,16 +237,12 @@ export function TranslatePage() {
             </div>
 
             {/* Translation output */}
-            <div data-testid="translation-output" className="min-h-[120px]">
-              {isLoading ? (
-                <div
-                  data-testid="loading-indicator"
-                  className="flex items-center gap-2.5 text-slate-400"
-                >
-                  <div className="w-4 h-4 border-2 border-accent-purple border-t-transparent rounded-full animate-spin" />
-                  <span className="text-sm font-display">Translating...</span>
-                </div>
-              ) : error ? (
+            <div
+              data-testid="translation-output"
+              aria-busy={isLoading}
+              className="min-h-[120px]"
+            >
+              {error ? (
                 <div
                   data-testid="error-message"
                   className="text-red-400 text-sm"
@@ -255,13 +252,42 @@ export function TranslatePage() {
               ) : translatedText ? (
                 <p className="text-[17px] leading-relaxed text-white whitespace-pre-wrap">
                   {translatedText}
+                  {isLoading && (
+                    <span className="inline-block w-0.5 h-5 ml-0.5 align-text-bottom bg-accent-purple animate-pulse" />
+                  )}
                 </p>
+              ) : isLoading ? (
+                <div
+                  data-testid="loading-indicator"
+                  className="flex items-center gap-2.5 text-slate-400"
+                >
+                  <div className="w-4 h-4 border-2 border-accent-purple border-t-transparent rounded-full animate-spin" />
+                  <span className="text-sm font-display">Translating...</span>
+                </div>
               ) : (
                 <p className="text-[17px] leading-relaxed text-slate-600">
                   Translation will appear here
                 </p>
               )}
             </div>
+
+            {isLoading && (
+              <div className="flex justify-end mt-3">
+                <button
+                  data-testid="stop-button"
+                  onClick={stop}
+                  className="
+                    flex items-center gap-1.5 px-3.5 py-2 rounded-xl
+                    text-slate-300 border border-white/10
+                    hover:bg-white/5 transition-all duration-200
+                    text-xs font-display font-medium
+                  "
+                >
+                  <span className="w-2.5 h-2.5 rounded-sm bg-current" />
+                  Stop
+                </button>
+              </div>
+            )}
 
             {/* Copy button */}
             {translatedText && !isLoading && (

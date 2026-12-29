@@ -80,7 +80,7 @@ Routers handle HTTP and call the LLM. The logic that needs neither lives in `uti
 
 ```
 routers/          → Validation, status codes, translation prompts and LLM calls
-  ├── translate.py    → /translate/, /translate/image, /translate/document
+  ├── translate.py    → /translate/, /translate/stream, /translate/image, /translate/document
   ├── pii.py          → /pii/detect, /pii/redact
   └── health.py
 
@@ -200,6 +200,7 @@ The frontend API client should be a thin, typed wrapper:
 ```typescript
 // services/api.ts — actual shape
 translateText(contents, targetLang, sourceLang?, signal?) → Promise<string[]>
+streamTranslation(text, targetLang, sourceLang, onDelta, signal?) → Promise<void>
 translateImage(imageBase64, targetLang, sourceLang?) → Promise<{ text, textType }>
 translateDocument(chunks, targetLang, sourceLang?, onProgress?, signal?) → Promise<string[]>
 translateDocumentFormatted(file, targetLang, sourceLang?, signal?) → Promise<{ plaintext, markdown, latex, pageCount, blockCount }>
@@ -214,7 +215,8 @@ redactPII(text, entities, strategy) → Promise<{ redacted_text, redaction_count
 ### 5.1 Text Translation (current)
 
 ```
-User types → debounce 300ms → POST /translate/ → display result
+User types → debounce 500ms → POST /translate/stream → show each piece as it arrives (see 5.5)
+  → If streaming fails: POST /translate/ → display result
 ```
 
 ### 5.2 Image Translation (current)
@@ -248,13 +250,16 @@ User enables PII toggle → POST /pii/detect sends extracted text
   → Redacted text fed into translation pipeline
 ```
 
-### 5.5 Streaming (planned)
-
-For long documents, the backend will stream progress via Server-Sent Events:
+### 5.5 Streaming (live, text only)
 
 ```
-POST /translate/stream → SSE: { chunk: "translated segment", progress: 0.45 }
+POST /translate/stream → SSE: {"index": 0, "delta": "Hola"} … {"done": true}
 ```
+
+- The model is called after the reply has begun, because Starlette only notices that a client is gone from then on. A model failure is therefore an `{"error": …}` event, not a status code.
+- When the browser aborts the request (new text, cleared text, Stop), the generator is cancelled and closes its connection to the model, which makes Ollama stop generating.
+- `X-Accel-Buffering: no` keeps nginx from holding the pieces back.
+- Documents and images don't stream yet.
 
 ---
 
@@ -328,4 +333,4 @@ Runs: frontend (static build on nginx) + backend (FastAPI + uvicorn) + Ollama
 - [ ] Should the frontend support offline/PWA for the UI shell?
 - [x] ~~What's the PDF parsing strategy?~~ → **PyMuPDF** chosen: `page.get_text("dict")` provides font metadata + bounding boxes for layout classification
 - [ ] Do we need accounts/history, or stay fully anonymous?
-- [ ] Streaming: SSE or WebSockets?
+- [x] ~~Streaming: SSE or WebSockets?~~ → **SSE**: one direction is enough, and closing the connection cancels

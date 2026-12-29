@@ -62,6 +62,29 @@ A `422` lists what was wrong and where. It does not repeat the submitted text.
 
 ---
 
+### `POST /translate/stream`
+
+Translate text and receive it while the model writes it. Takes the same body as `POST /translate/`; the texts are translated one after another.
+
+**Response:** `200 OK`, `text/event-stream`. Each event is one line of JSON:
+
+```
+data: {"index": 0, "delta": "Hola"}
+
+data: {"index": 0, "delta": ", ¿cómo estás?"}
+
+data: {"done": true}
+```
+
+`index` says which of `contents` the piece belongs to. The translation is complete only when `done` arrives. If the model fails, before or during the translation, the last event is `{"error": "…"}` instead.
+
+Close the connection to cancel. That stops the model too.
+
+**Errors:**
+- `422` — Validation error, including an unsupported language code
+
+---
+
 ### `POST /translate/image`
 
 Extract and translate text from an image.
@@ -209,5 +232,4 @@ Redact specified PII entities from text using a chosen strategy.
 
 | Endpoint | Description |
 |----------|-------------|
-| `POST /translate/stream` | SSE streaming for long translations |
 | `GET /languages` | List supported languages |

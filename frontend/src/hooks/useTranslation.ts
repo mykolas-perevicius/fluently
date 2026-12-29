@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback } from "react";
-import { translateText } from "../services/api";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { streamTranslation, translateText } from "../services/api";
 
 interface UseTranslationOptions {
   debounceMs?: number;
@@ -13,9 +13,12 @@ interface UseTranslationReturn {
   setSourceLanguage: (lang: string | undefined) => void;
   targetLanguage: string;
   setTargetLanguage: (lang: string) => void;
+  /** True until the translation is complete; `translatedText` grows meanwhile. */
   isLoading: boolean;
   error: string | null;
   swap: () => void;
+  /** Cancels the translation, and keeps what has arrived of it. */
+  stop: () => void;
 }
 
 export function useTranslation(
@@ -32,6 +35,8 @@ export function useTranslation(
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const controllerRef = useRef<AbortController>(undefined);
+
   useEffect(() => {
     if (!sourceText.trim()) {
       setTranslatedText("");
@@ -41,24 +46,47 @@ export function useTranslation(
     }
 
     const controller = new AbortController();
+    controllerRef.current = controller;
+    const { signal } = controller;
 
     const translate = async () => {
+      if (signal.aborted) return;
       setIsLoading(true);
       setError(null);
+      setTranslatedText("");
       try {
-        const result = await translateText(
-          [sourceText],
+        let received = "";
+        await streamTranslation(
+          sourceText,
           targetLanguage,
           sourceLanguage,
-          controller.signal,
+          (delta) => {
+            if (signal.aborted) return;
+            received += delta;
+            setTranslatedText(received);
+          },
+          signal,
         );
-        if (controller.signal.aborted) return;
-        setTranslatedText(result[0] ?? "");
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        setError(err instanceof Error ? err.message : "Translation failed");
+      } catch {
+        if (signal.aborted) return;
+        // Something in between may not support streaming, or the model stopped
+        // partway. Ask once more, for the whole text.
+        setTranslatedText("");
+        try {
+          const result = await translateText(
+            [sourceText],
+            targetLanguage,
+            sourceLanguage,
+            signal,
+          );
+          if (signal.aborted) return;
+          setTranslatedText(result[0] ?? "");
+        } catch (err) {
+          if (signal.aborted) return;
+          setError(err instanceof Error ? err.message : "Translation failed");
+        }
       }
-      setIsLoading(false);
+      if (!signal.aborted) setIsLoading(false);
     };
 
     const timer = setTimeout(translate, debounceMs);
@@ -70,6 +98,11 @@ export function useTranslation(
       controller.abort();
     };
   }, [sourceText, sourceLanguage, targetLanguage, debounceMs]);
+
+  const stop = useCallback(() => {
+    controllerRef.current?.abort();
+    setIsLoading(false);
+  }, []);
 
   const swap = useCallback(() => {
     if (!sourceLanguage) return; // can't swap if source is auto-detect
@@ -94,5 +127,6 @@ export function useTranslation(
     isLoading,
     error,
     swap,
+    stop,
   };
 }

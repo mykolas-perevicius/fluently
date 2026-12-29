@@ -80,7 +80,7 @@
 
 - [ ] **Batch inference**: Send multiple texts in a single LLM call instead of sequential
 - [ ] **Translation caching**: Redis layer for repeated translations (hash input → cached output)
-- [ ] **Streaming responses**: SSE for real-time translation output on long texts
+- [x] **Streaming responses**: SSE for real-time translation output on long texts
 - [ ] **Rate limiting**: IP-based rate limits (middleware or reverse proxy)
 - [ ] **Concurrent translation**: `asyncio.gather()` for parallel LLM calls within a batch
 - [ ] **Connection pooling**: Tune HTTP client for vLLM connection reuse

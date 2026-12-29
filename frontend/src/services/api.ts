@@ -72,6 +72,59 @@ export async function translateText(
   });
 }
 
+type StreamEvent =
+  | { index: number; delta: string }
+  | { done: true }
+  | { error: string };
+
+/**
+ * Translate one text, passing on each piece as the model writes it.
+ * Resolves once the translation is complete, and throws if it stops before that.
+ */
+export async function streamTranslation(
+  text: string,
+  targetLanguageCode: string,
+  sourceLanguageCode: string | undefined,
+  onDelta: (delta: string) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`${BASE_URL}/translate/stream`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal,
+    body: JSON.stringify({
+      contents: [text],
+      targetLanguageCode,
+      ...(sourceLanguageCode && { sourceLanguageCode }),
+    }),
+  });
+
+  if (!res.ok || !res.body) {
+    throw await toApiError(res);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) throw new Error("The translation stopped partway.");
+
+    // Network chunks can end anywhere, even inside a character
+    buffer += decoder.decode(value, { stream: true });
+    const events = buffer.split("\n\n");
+    buffer = events.pop() ?? "";
+
+    for (const event of events) {
+      const data = JSON.parse(event.replace(/^data: /, "")) as StreamEvent;
+      if ("error" in data) throw new Error(data.error);
+      if ("done" in data) return;
+      onDelta(data.delta);
+    }
+  }
+}
+
 /**
  * Translate text extracted from an image.
  * Returns translation text and the X-Text-Type header (printed/handwritten/mixed).

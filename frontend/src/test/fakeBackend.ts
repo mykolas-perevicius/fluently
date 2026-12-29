@@ -49,3 +49,24 @@ export function deferred<T>() {
   });
   return { promise, resolve };
 }
+
+/** A reply from /translate/stream, sent piece by piece. */
+export function eventStream() {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+    },
+  });
+  const encoder = new TextEncoder();
+
+  return {
+    response: new Response(body, { headers: { "Content-Type": "text/event-stream" } }),
+    send(...events: object[]) {
+      const text = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("");
+      controller.enqueue(encoder.encode(text));
+    },
+    sendBytes: (bytes: Uint8Array) => controller.enqueue(bytes),
+    close: () => controller.close(),
+  };
+}

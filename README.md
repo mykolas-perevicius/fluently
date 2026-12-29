@@ -30,7 +30,7 @@ Your text stays on the computers you run it on. No per-character billing. No acc
 | **Document translation** | ✅ | PDF layout extraction with formatted output in Plain, Markdown, and LaTeX |
 | **PII detection & redaction** | ✅ | Hybrid regex + AI detection with mask, asterisk, or synthetic redaction |
 | **Language detection** | ✅ | FastText-based auto-detection across 176 languages |
-| **Streaming** | 📋 | Server-sent events for long translations (planned) |
+| **Streaming** | ✅ | Text translations appear as the model writes them, and can be stopped |
 
 ---
 
@@ -170,6 +170,7 @@ cd frontend && npm run dev
 | Method | Endpoint | Description |
 |:-------|:---------|:------------|
 | `POST` | `/translate/` | Translate an array of text strings |
+| `POST` | `/translate/stream` | Translate text, sent as server-sent events while the model writes |
 | `POST` | `/translate/image` | Extract and translate text from an image |
 | `POST` | `/translate/document` | Translate a PDF with layout-aware formatting (Plain, Markdown, LaTeX) |
 | `POST` | `/pii/detect` | Detect PII using hybrid regex + LLM |
@@ -232,7 +233,8 @@ fluently/
 ### Text Translation
 
 ```
-User types → debounce 300ms → POST /translate/ → display result
+User types → debounce 500ms → POST /translate/stream → show each piece as it arrives
+  → If streaming fails: POST /translate/ → display result
 ```
 
 ### Image Translation
