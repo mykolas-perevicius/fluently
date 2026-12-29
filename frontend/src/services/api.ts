@@ -186,6 +186,8 @@ export async function detectPII(
     confidence: number;
     source: "regex" | "llm";
   }>;
+  /** The AI pass was incomplete: names, addresses and the like may be missing. */
+  degraded: boolean;
 }> {
   return request("/pii/detect", {
     method: "POST",

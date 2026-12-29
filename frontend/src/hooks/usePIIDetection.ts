@@ -7,6 +7,8 @@ export interface PIIDetectionState {
   setIsEnabled: (v: boolean) => void;
   isDetecting: boolean;
   entities: PIIEntity[];
+  /** The last scan was incomplete, so `entities` may lack names. */
+  isDegraded: boolean;
   selectedEntities: PIIEntity[];
   toggleEntity: (index: number) => void;
   selectAll: () => void;
@@ -16,7 +18,7 @@ export interface PIIDetectionState {
   redactedText: string | null;
   error: string | null;
   /** Resolves to null if the scan failed (see `error`) or was reset meanwhile. */
-  detect: (text: string) => Promise<PIIEntity[] | null>;
+  detect: (text: string) => Promise<{ entities: PIIEntity[]; degraded: boolean } | null>;
   /** Resolves to null if redaction failed (see `error`) or was reset meanwhile. */
   redact: (text: string) => Promise<string | null>;
   reset: () => void;
@@ -31,6 +33,7 @@ export function usePIIDetection(): PIIDetectionState {
   const [isEnabled, setIsEnabled] = useState(false);
   const [isDetecting, setIsDetecting] = useState(false);
   const [entities, setEntities] = useState<PIIEntity[]>([]);
+  const [isDegraded, setIsDegraded] = useState(false);
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(new Set());
   const [strategy, setStrategy] = useState<RedactionStrategy>("mask");
   const [redactedText, setRedactedText] = useState<string | null>(null);
@@ -67,16 +70,18 @@ export function usePIIDetection(): PIIDetectionState {
     const run = ++runRef.current;
     setIsDetecting(true);
     setEntities([]);
+    setIsDegraded(false);
     setSelectedIndices(new Set());
     setRedactedText(null);
     setError(null);
     try {
-      const found = (await detectPII(text)).entities;
+      const scan = await detectPII(text);
       if (run !== runRef.current) return null;
-      setEntities(found);
+      setEntities(scan.entities);
+      setIsDegraded(scan.degraded);
       // Auto-select all entities by default
-      setSelectedIndices(new Set(found.map((_, i) => i)));
-      return found;
+      setSelectedIndices(new Set(scan.entities.map((_, i) => i)));
+      return scan;
     } catch (err) {
       if (run === runRef.current) setError(describe("PII scan", err));
       return null;
@@ -107,6 +112,7 @@ export function usePIIDetection(): PIIDetectionState {
   const reset = useCallback(() => {
     runRef.current++;
     setEntities([]);
+    setIsDegraded(false);
     setSelectedIndices(new Set());
     setRedactedText(null);
     setError(null);
@@ -118,6 +124,7 @@ export function usePIIDetection(): PIIDetectionState {
     setIsEnabled,
     isDetecting,
     entities,
+    isDegraded,
     selectedEntities,
     toggleEntity,
     selectAll,

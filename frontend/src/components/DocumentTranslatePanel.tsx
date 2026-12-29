@@ -123,9 +123,9 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
 
   const handleTranslate = async () => {
     if (pii.isEnabled && extraction?.text) {
-      const found = await pii.detect(extraction.text);
-      // Entities found: the user reviews them first. Scan failed: don't translate.
-      if (found?.length !== 0) return;
+      const scan = await pii.detect(extraction.text);
+      // Scan failed: don't translate. Entities found or scan incomplete: the user reviews first.
+      if (!scan || scan.degraded || scan.entities.length > 0) return;
     }
     translate();
   };
@@ -141,7 +141,7 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
   const hasText = extraction?.text?.trim();
   const isProcessing = isExtracting || isTranslating;
   const progressPct = progress ? Math.round((progress.completed / progress.total) * 100) : 0;
-  const showPIIReview = pii.isEnabled && pii.entities.length > 0 && !isTranslating && !translatedText && !formattedOutput;
+  const showPIIReview = pii.isEnabled && (pii.entities.length > 0 || pii.isDegraded) && !isTranslating && !translatedText && !formattedOutput;
 
   return (
     <div className="flex flex-col gap-4">
@@ -309,6 +309,12 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
                   </div>
                 </div>
 
+                {pii.isDegraded && (
+                  <p role="alert" className="text-sm text-amber-300 mb-3">
+                    Names may be missing from this scan. Check the text yourself before translating.
+                  </p>
+                )}
+
                 <div className="max-h-[120px] overflow-y-auto space-y-1.5 mb-3">
                   {pii.entities.map((entity, i) => (
                     <label key={i} className="flex items-center gap-2 cursor-pointer text-sm">
@@ -347,7 +353,7 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
                   onClick={handleTranslateWithPII}
                   className="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 text-white text-sm font-display font-semibold hover:brightness-110 transition-all"
                 >
-                  Redact & Translate
+                  {pii.entities.length === 0 ? "Translate Without Redacting" : "Redact & Translate"}
                 </button>
               </div>
             )}
