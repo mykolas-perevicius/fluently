@@ -278,6 +278,7 @@ class TestStartup:
         with (
             patch.object(main.fasttext, "load_model", return_value=FakeFastText()),
             patch.object(main.httpx, "AsyncClient", return_value=client),
+            patch.object(main, "create_client", return_value=AsyncMock()),
             patch.object(main, "_get_system_memory_gb", return_value=64.0),
         ):
             async with main.main(main.app) as app_state:

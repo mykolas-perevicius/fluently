@@ -32,7 +32,8 @@ def main() -> None:
     print("plain request: ok")
 
     _, reply = post("/api/translate/stream", TEXT)
-    assert next_event(reply) == {"source": {"code": "en", "detected": True}}
+    source = next_event(reply)
+    assert source == {"source": {"code": "en", "detected": True}}, source
     start = time.monotonic()
     received, times = "", []
     while "delta" in (event := next_event(reply)):

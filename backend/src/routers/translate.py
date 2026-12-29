@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 from dataclasses import dataclass
 from itertools import groupby
@@ -143,7 +143,7 @@ def _event(data: dict[str, Any]) -> str:
     return f"data: {json.dumps(data)}\n\n"
 
 
-async def _send_events(events: AsyncIterator[dict[str, Any]]) -> AsyncIterator[str]:
+async def _send_events(events: AsyncGenerator[dict[str, Any]]) -> AsyncIterator[str]:
     """Send events, then say that they are complete, or why they aren't.
 
     The reply has begun by the time the model is called, because only then is a
@@ -162,7 +162,7 @@ async def _send_events(events: AsyncIterator[dict[str, Any]]) -> AsyncIterator[s
         yield _event(failure)
 
 
-def _event_stream(events: AsyncIterator[dict[str, Any]]) -> StreamingResponse:
+def _event_stream(events: AsyncGenerator[dict[str, Any]]) -> StreamingResponse:
     return StreamingResponse(
         _send_events(events),
         media_type="text/event-stream",
@@ -173,7 +173,7 @@ def _event_stream(events: AsyncIterator[dict[str, Any]]) -> StreamingResponse:
 
 async def _translate_in_pieces(
     client: AsyncOpenAI, prompt: str, texts: list[str], source: SourceLanguage | None
-) -> AsyncIterator[dict[str, Any]]:
+) -> AsyncGenerator[dict[str, Any]]:
     """Translate texts one after another, passing on each piece as it arrives."""
     if source:
         yield {"source": {"code": source.code, "detected": source.detected}}
@@ -538,7 +538,7 @@ async def _read_document(
 
 async def _translate_pages(
     client: AsyncOpenAI, job: DocumentJob
-) -> AsyncIterator[tuple[int, list[LayoutBlock]]]:
+) -> AsyncGenerator[tuple[int, list[LayoutBlock]]]:
     """Translate the blocks in place, and give each page once it is done."""
     for page_number, page in groupby(job.layout.blocks, key=lambda b: b.page_number):
         blocks = list(page)
@@ -598,7 +598,7 @@ async def translate_document(
 
 async def _document_events(
     client: AsyncOpenAI, job: DocumentJob
-) -> AsyncIterator[dict[str, Any]]:
+) -> AsyncGenerator[dict[str, Any]]:
     yield {
         "pages": job.layout.page_count,
         "source": {"code": job.source.code, "detected": job.source.detected},

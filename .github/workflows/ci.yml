@@ -96,7 +96,7 @@ jobs:
           import fasttext
           with open('/tmp/train.txt', 'w') as f:
               f.write('__label__en one two three four five\n__label__fr un deux trois quatre cinq\n' * 200)
-          fasttext.train_supervised('/tmp/train.txt', lr=0.01, dim=10, thread=1).save_model('models/fasttext/lid.176.bin')"
+          fasttext.train_supervised('/tmp/train.txt', lr=0.01, epoch=100, dim=10, thread=1).save_model('models/fasttext/lid.176.bin')"
 
       - name: Start
         run: docker compose up -d --wait
