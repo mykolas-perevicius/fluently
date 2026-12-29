@@ -1,3 +1,6 @@
+# Pass the root .env to the backend when it exists
+UV_ENV := $(if $(wildcard .env),--env-file ../.env)
+
 .PHONY: setup dev backend frontend ollama lint test check clean
 
 # ── Setup ──────────────────────────────────────────────────
@@ -13,7 +16,7 @@ dev:
 	@bash scripts/dev.sh
 
 backend:
-	cd backend && uv run fastapi dev src/main.py
+	cd backend && uv run $(UV_ENV) fastapi dev src/main.py
 
 frontend:
 	cd frontend && npm run dev

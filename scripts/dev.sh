@@ -48,7 +48,12 @@ fi
 
 # ── Start backend ──────────────────────────────────────────────────
 echo "Starting backend..."
-cd "$ROOT/backend" && uv run fastapi dev src/main.py &
+ENV_ARGS=()
+if [ -f "$ROOT/.env" ]; then
+    ENV_ARGS=(--env-file "$ROOT/.env")
+fi
+# The ${x[@]+...} form keeps macOS's bash 3.2 happy when the array is empty
+cd "$ROOT/backend" && uv run ${ENV_ARGS[@]+"${ENV_ARGS[@]}"} fastapi dev src/main.py &
 PIDS+=($!)
 
 # ── Start frontend ─────────────────────────────────────────────────

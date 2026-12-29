@@ -41,7 +41,7 @@ No data leaves your infrastructure. No per-character billing. No accounts requir
 Install system dependencies with [Homebrew](https://brew.sh):
 
 ```bash
-brew install uv node ollama tesseract
+brew install uv node ollama tesseract tesseract-lang
 ```
 
 | Tool | Purpose |
@@ -49,7 +49,7 @@ brew install uv node ollama tesseract
 | **[uv](https://github.com/astral-sh/uv)** | Python package manager (installs Python 3.14 automatically) |
 | **[Node.js](https://nodejs.org/) 20+** | Frontend toolchain |
 | **[Ollama](https://ollama.com/)** | Local LLM inference |
-| **[Tesseract](https://github.com/tesseract-ocr/tesseract)** | OCR engine for printed text extraction |
+| **[Tesseract](https://github.com/tesseract-ocr/tesseract)** | OCR engine for printed text; `tesseract-lang` adds every language but English |
 
 ### One-command setup
 
@@ -59,13 +59,15 @@ cd fluently
 make setup        # installs Python + Node deps, copies .env
 ```
 
-### Pull the translation model
+### Download the models
 
 ```bash
 ollama pull translategemma:12b
+curl -Lo backend/models/fasttext/lid.176.bin \
+  https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin
 ```
 
-> This downloads ~7 GB. You only need to do this once — the model stays cached on disk.
+> The translation model is ~7 GB and the language detection model ~130 MB. You only need to do this once. The backend does not start without the second one.
 
 ### Start everything
 
@@ -87,6 +89,8 @@ This runs **Ollama + Backend + Frontend** in one terminal with clean `Ctrl+C` sh
 cp .env.example .env
 docker compose up --build
 ```
+
+This needs `lid.176.bin` from the step above and an NVIDIA GPU. Without one, remove the `deploy:` block under `ollama` in `docker-compose.yml`.
 
 ### Alternative: Manual (separate terminals)
 
@@ -192,7 +196,7 @@ fluently/
 │   │   ├── main.py             app factory + lifespan
 │   │   ├── config.py           env-based configuration
 │   │   └── dependencies.py     FastAPI dependency injection
-│   └── tests/              ← 133 unit tests
+│   └── tests/              ← unit tests
 │
 ├── frontend/               ← React 19 + Vite + TailwindCSS (TypeScript)
 │   └── src/
@@ -270,7 +274,7 @@ User enables PII toggle → POST /pii/detect
 ## Make Commands
 
 ```bash
-make setup      # Install all dependencies, copy .env
+make setup      # Install all dependencies, copy .env.example to .env
 make dev        # Start Ollama + backend + frontend (one terminal)
 make test       # Run backend pytest + frontend type-check
 make lint       # Ruff + Black (backend) + ESLint (frontend)

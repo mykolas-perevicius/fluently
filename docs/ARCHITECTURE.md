@@ -266,7 +266,7 @@ POST /translate/stream → SSE: { chunk: "translated segment", progress: 0.45 }
 docker compose up
 ```
 
-Runs: frontend (Vite dev server) + backend (FastAPI + uvicorn) + Ollama
+Runs: frontend (static build on nginx) + backend (FastAPI + uvicorn) + Ollama
 
 ### 6.2 Production (target)
 
