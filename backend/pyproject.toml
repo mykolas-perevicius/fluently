@@ -39,6 +39,8 @@ stubPath = "typings"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+# Quality tests need a live API; run them with `pytest -m quality`
+addopts = "-m 'not quality'"
 markers = [
     "quality: translation quality evaluation (hits live API, slow)",
 ]
