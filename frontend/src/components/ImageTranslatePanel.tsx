@@ -85,7 +85,7 @@ export function ImageTranslatePanel({
         <p className="text-sm text-slate-400">
           {isProcessing
             ? "Processing your image..."
-            : "Upload an image to detect and translate text instantly."}
+            : "Upload an image to detect and translate its text. Images are not scanned for personal data."}
         </p>
       </div>
 
