@@ -1,36 +1,19 @@
-"""
-Smoke tests for the API.
+"""Smoke test: the app imports, and its routes are wired up."""
 
-These tests verify the API is wired up correctly without
-requiring the LLM or FastText models to be loaded.
-"""
+import sys
+from pathlib import Path
 
-import pytest
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
 from httpx import ASGITransport, AsyncClient
 
-
-@pytest.fixture
-def anyio_backend():
-    return "asyncio"
+from main import app
 
 
-# NOTE: Full integration tests require Ollama + FastText model to be available.
-# These are placeholder tests to establish the test structure.
-# Uncomment and adapt once the service layer is mockable.
-
-# @pytest.mark.anyio
-# async def test_health_endpoint():
-#     """Health endpoint should always return 200."""
-#     from main import app
-#
-#     async with AsyncClient(
-#         transport=ASGITransport(app=app), base_url="http://test"
-#     ) as client:
-#         response = await client.get("/health")
-#         assert response.status_code == 200
-#         assert response.json() == {"status": "ok"}
-
-
-def test_placeholder():
-    """Remove this once real tests are added."""
-    assert True
+async def test_health():
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}

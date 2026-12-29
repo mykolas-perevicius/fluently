@@ -4,12 +4,12 @@ from contextlib import asynccontextmanager, suppress
 
 import fasttext
 import httpx
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from openai import APIConnectionError, AsyncOpenAI
+from openai import AsyncOpenAI
 
 import config
+import errors
 from dependencies import AppState, State
 from routers import health, pii, translate
 
@@ -90,11 +90,12 @@ async def main(_app: FastAPI):
         # Preloading only saves the first request some time, so don't let a slow
         # or missing Ollama stop the API from starting
         try:
-            await client.post(
+            resp = await client.post(
                 f"{ollama_base}/api/generate",
                 json={"model": config.LLM_MODEL, "keep_alive": -1},
                 timeout=120,
             )
+            resp.raise_for_status()
         except httpx.HTTPError as e:
             logger.warning(f"Could not preload '{config.LLM_MODEL}': {e!r}")
 
@@ -109,18 +110,20 @@ async def main(_app: FastAPI):
 
         if vision_size > 0 and _can_load_model(vision_size, system_mem):
             try:
-                await client.post(
+                resp = await client.post(
                     f"{ollama_base}/api/generate",
                     json={"model": config.LLM_MODEL_VISION, "keep_alive": -1},
                     timeout=180,
                 )
+                resp.raise_for_status()
                 vision_model_available = True
                 logger.info(
                     f"Vision model '{config.LLM_MODEL_VISION}' loaded successfully"
                 )
-            except Exception:
+            except httpx.HTTPError as e:
                 logger.warning(
-                    f"Vision model '{config.LLM_MODEL_VISION}' failed to load"
+                    f"Vision model '{config.LLM_MODEL_VISION}' failed to load: {e!r}. "
+                    f"All images will use OCR + 12b pipeline."
                 )
         else:
             reason = (
@@ -181,6 +184,9 @@ app = FastAPI(
     openapi_tags=tags_metadata,
 )
 
+# Before CORS, so that CORS wraps it and browsers can read the error
+errors.install(app)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,
@@ -189,19 +195,6 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["X-Text-Type"],
 )
-
-
-@app.exception_handler(APIConnectionError)
-async def model_unreachable(_: Request, exc: APIConnectionError) -> JSONResponse:
-    """Any endpoint that needs the model ends up here when it's down or too slow."""
-    logger.error("Can't reach the model at %s: %s", config.LLM_BASE_URL, exc)
-    return JSONResponse(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        content={
-            "detail": "The translation model isn't responding. "
-            "Check that Ollama is running, then try again."
-        },
-    )
 
 
 app.include_router(health.router)

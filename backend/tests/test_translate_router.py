@@ -16,15 +16,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import httpx
-import openai
-import pytest
 import pytesseract
+import pytest
 from fastapi import HTTPException
 from PIL import Image
 from pydantic import ValidationError
 
+import config
 import main
-from dependencies import get_state
 from routers import translate as router
 from utils.language import LanguageCode, detect_language
 from utils.ocr import extract_text_ocr
@@ -220,39 +219,58 @@ class TestOCR:
         assert ocr.call_count == 1
 
 
-class TestModelDown:
-    @pytest.mark.parametrize(
-        "error", [openai.APIConnectionError, openai.APITimeoutError]
-    )
-    async def test_unreachable_model_is_503(self, state, error):
-        request = httpx.Request("POST", "http://localhost:11434/v1/responses")
-        state.translation_model.responses.create.side_effect = error(request=request)
-        main.app.dependency_overrides[get_state] = lambda: state
-        try:
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=main.app), base_url="http://test"
-            ) as client:
-                response = await client.post(
-                    "/translate/",
-                    json={"contents": ["Bonjour"], "targetLanguageCode": "en"},
-                )
-        finally:
-            main.app.dependency_overrides.clear()
-
-        assert response.status_code == 503
-        assert "Ollama" in response.json()["detail"]
-
-
 class TestStartup:
-    async def test_starts_while_ollama_is_down(self):
+    @staticmethod
+    async def _start(post) -> tuple[bool, list[str]]:
+        """Run startup and shutdown against a fake Ollama.
+
+        Returns whether the vision model counts as loaded, and which models
+        were unloaded at the end.
+        """
         client = MagicMock()
         client.__aenter__ = AsyncMock(return_value=client)
         client.__aexit__ = AsyncMock(return_value=False)
-        client.post = AsyncMock(side_effect=httpx.ConnectError("refused"))
+        client.post = AsyncMock(side_effect=post)
 
         with (
             patch.object(main.fasttext, "load_model", return_value=FakeFastText()),
             patch.object(main.httpx, "AsyncClient", return_value=client),
+            patch.object(main, "_get_system_memory_gb", return_value=64.0),
         ):
             async with main.main(main.app) as app_state:
-                assert app_state["data"].vision_model_available is False
+                available = app_state["data"].vision_model_available
+
+        bodies = [call.kwargs["json"] for call in client.post.call_args_list]
+        return available, [b["model"] for b in bodies if b.get("keep_alive") == 0]
+
+    @staticmethod
+    def _ollama(failing: str = ""):
+        """An Ollama that has every model but fails to load `failing`."""
+
+        def post(url, json, timeout):
+            if url.endswith("/api/show"):
+                code, body = 200, {"size": 17 * 1024**3}
+            else:
+                code, body = (500 if json["model"] == failing else 200), {}
+            return httpx.Response(code, json=body, request=httpx.Request("POST", url))
+
+        return post
+
+    async def test_starts_while_ollama_is_down(self):
+        available, _ = await self._start(httpx.ConnectError("refused"))
+        assert available is False
+
+    async def test_vision_model_loads(self):
+        available, unloaded = await self._start(self._ollama())
+        assert available is True
+        assert unloaded == [config.LLM_MODEL, config.LLM_MODEL_VISION]
+
+    async def test_vision_model_that_fails_to_load_is_not_used(self):
+        """Ollama answers 500, for example when it runs out of memory."""
+        available, unloaded = await self._start(self._ollama(config.LLM_MODEL_VISION))
+        assert available is False
+        assert unloaded == [config.LLM_MODEL]
+
+    async def test_starts_when_the_main_model_fails_to_load(self):
+        available, _ = await self._start(self._ollama(config.LLM_MODEL))
+        assert available is True
