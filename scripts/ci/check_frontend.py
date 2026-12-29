@@ -1,6 +1,6 @@
 """Check that a running frontend serves the page and everything the page loads.
 
-Usage: python3 scripts/check_frontend.py http://localhost:5173
+Usage: python3 scripts/ci/check_frontend.py http://localhost:5173
 """
 
 import re

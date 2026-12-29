@@ -1,0 +1,15 @@
+# Runs the real docker-compose.yml with a stand-in for Ollama:
+#   docker compose -f docker-compose.yml -f scripts/ci/compose.yml up --build
+services:
+  ollama:
+    image: python:3.14-slim
+    entrypoint: ["python", "-u", "/fake_ollama.py"]
+    volumes: !override
+      - ./scripts/ci/fake_ollama.py:/fake_ollama.py
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://localhost:11434/cancelled')"]
+      interval: 1s
+      start_period: 5s
+    deploy: !reset null
+    ports:
+      - "11434:11434"
