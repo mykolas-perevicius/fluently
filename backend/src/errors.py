@@ -22,24 +22,28 @@ def log_model_error(exc: Exception) -> None:
     logger.error("Model call failed: %s%s", type(exc).__name__, code)
 
 
-async def _model_failed(_: Request, exc: Exception) -> JSONResponse:
-    """Any endpoint that needs the model ends up here when a call to it fails."""
-    log_model_error(exc)
+def explain_model_error(exc: Exception) -> tuple[int, str]:
+    """The status code and sentence for a client whose model call failed."""
     if isinstance(exc, APIConnectionError):  # Includes timeouts
-        code = status.HTTP_503_SERVICE_UNAVAILABLE
-        detail = (
+        return status.HTTP_503_SERVICE_UNAVAILABLE, (
             "The translation model isn't responding. "
             "Check that Ollama is running, then try again."
         )
-    elif isinstance(exc, APIStatusError) and exc.status_code == 404:
-        code = status.HTTP_502_BAD_GATEWAY
-        detail = (
+    if isinstance(exc, APIStatusError) and exc.status_code == 404:
+        return status.HTTP_502_BAD_GATEWAY, (
             "The translation model isn't installed. "
             "Download it with `ollama pull`, then try again."
         )
-    else:
-        code = status.HTTP_502_BAD_GATEWAY
-        detail = "The translation model reported an error. Try again."
+    return (
+        status.HTTP_502_BAD_GATEWAY,
+        "The translation model reported an error. Try again.",
+    )
+
+
+async def _model_failed(_: Request, exc: Exception) -> JSONResponse:
+    """Any endpoint that needs the model ends up here when a call to it fails."""
+    log_model_error(exc)
+    code, detail = explain_model_error(exc)
     return JSONResponse(status_code=code, content={"detail": detail})
 
 

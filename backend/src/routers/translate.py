@@ -1,9 +1,12 @@
 import asyncio
+import json
 import logging
+from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from openai import AsyncOpenAI
 from openai.types.responses import (
     ResponseInputImageParam,
     ResponseInputTextParam,
@@ -12,6 +15,7 @@ from pydantic import Base64Bytes, BaseModel, Field, field_validator
 
 import config
 from dependencies import DefaultLanguageDep, State, StateDep
+from errors import explain_model_error, log_model_error
 from utils.classifier import TextType, classify_text_type
 from utils.format_renderers import render_latex, render_markdown, render_plaintext
 from utils.image import ImageProcessor
@@ -111,6 +115,68 @@ async def translate(
     )
 
     return list(map(lambda r: r.output_text, responses))
+
+
+class UnfinishedStreamError(Exception):
+    """The model's stream ended without saying that it was complete."""
+
+
+def _event(data: dict[str, Any]) -> str:
+    return f"data: {json.dumps(data)}\n\n"
+
+
+async def _stream_events(
+    client: AsyncOpenAI, prompt: str, texts: list[str]
+) -> AsyncIterator[str]:
+    """Translate texts one after another, passing on each piece as it arrives.
+
+    The model is called in here, after the reply has begun, because only then
+    is a client that goes away noticed. Errors are therefore an event too.
+    """
+    try:
+        for index, text in enumerate(texts):
+            finished = False
+            # When the client goes away this is cancelled. Leaving the block
+            # closes the connection, which makes Ollama stop generating.
+            async with await client.responses.create(
+                model=config.LLM_MODEL,
+                input=prompt + text,
+                top_p=0.9,
+                temperature=0.1,
+                stream=True,
+            ) as stream:
+                async for event in stream:
+                    if event.type == "response.output_text.delta":
+                        yield _event({"index": index, "delta": event.delta})
+                    elif event.type in ("response.completed", "response.incomplete"):
+                        finished = True
+            if not finished:
+                raise UnfinishedStreamError
+        yield _event({"done": True})
+    except Exception as exc:
+        log_model_error(exc)
+        yield _event({"error": explain_model_error(exc)[1]})
+
+
+@router.post(
+    "/stream",
+    summary="Translate Text as a Stream",
+    description="Takes the same body as `/translate/` and sends the translation as server-sent events while the model writes it. "
+    'Each event is JSON: `{"index": 0, "delta": "Hola"}` for a piece of the translation of `contents[0]`, then `{"done": true}`, or `{"error": "..."}` if the model failed. '
+    "Close the connection to cancel.",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {}}}},
+)
+async def translate_stream(
+    body: TranslationRequest, state: StateDep, default_language: DefaultLanguageDep
+) -> StreamingResponse:
+    prompt = _prompt_for(body, state, default_language)
+    return StreamingResponse(
+        _stream_events(state.translation_model, prompt, body.contents),
+        media_type="text/event-stream",
+        # The second keeps nginx from collecting the reply before passing it on
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 class InvalidImageFormatError(ValueError):
