@@ -18,7 +18,6 @@ from httpx import ASGITransport, AsyncClient
 from dependencies import State, get_state
 from main import app
 
-
 # ── Fixtures ──────────────────────────────────────────────────────────
 
 
@@ -104,6 +103,21 @@ class TestPIIDetect:
         assert response.status_code == 200
         data = response.json()
         assert data["entities"] == []
+        assert data["degraded"] is False
+
+    async def test_detect_says_when_the_llm_failed(
+        self, client: AsyncClient, mock_state
+    ):
+        mock_state.translation_model.responses.create = AsyncMock(
+            side_effect=RuntimeError("model down")
+        )
+        response = await client.post(
+            "/pii/detect", json={"text": "Ann Lee: alice@example.com"}
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert [e["type"] for e in data["entities"]] == ["EMAIL"]
+        assert data["degraded"] is True
 
     async def test_detect_empty_text_returns_422(self, client: AsyncClient):
         response = await client.post(

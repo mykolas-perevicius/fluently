@@ -2,11 +2,13 @@
 Tests for PII detection (utils/pii_detector).
 
 Focuses on the regex-based detection and deduplication logic.
-LLM-based detection is tested in the router tests via mocks.
+The LLM pass runs against a fake client that answers from what it is sent.
 """
 
+import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -14,10 +16,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import pytest
 
 from utils.pii_detector import (
+    _CHUNK_OVERLAP,
+    _CHUNK_SIZE,
+    _LLM_PROMPT,
     PIIEntity,
     _deduplicate,
     _detect_regex,
     _find_all,
+    _split_chunks,
     detect_pii,
 )
 from utils.pii_redactor import redact_text
@@ -254,8 +260,145 @@ class TestFindAll:
             )
         )
         text = "John Smith called. Please ring John Smith back."
-        entities = await detect_pii(text, client)
+        entities = (await detect_pii(text, client)).entities
         assert (
             redact_text(text, entities)
             == "[PERSON_NAME] called. Please ring [PERSON_NAME] back."
         )
+
+
+# ── Tests for the LLM pass ────────────────────────────────────────────
+
+
+def _client(reply) -> MagicMock:
+    """A client whose answer is reply(chunk), given only the text it was sent."""
+
+    async def create(*, input, **_):
+        return SimpleNamespace(output_text=reply(input.removeprefix(_LLM_PROMPT)))
+
+    client = MagicMock()
+    client.responses.create = AsyncMock(side_effect=create)
+    return client
+
+
+def _finds(*names: str):
+    """A model that reports each of these names it can see in full."""
+    return lambda chunk: json.dumps(
+        [
+            {"type": "PERSON_NAME", "value": n, "confidence": 0.9}
+            for n in names
+            if n in chunk
+        ]
+    )
+
+
+def _text_with(name: str, at: int, length: int) -> str:
+    filler = "lorem ipsum " * (length // 12 + 1)
+    return f"{filler[: at - 1]} {name} {filler}"[:length]
+
+
+class TestLLMScan:
+    @pytest.mark.parametrize("length", [1, 400, 8000, 8001, 15_600, 50_000])
+    @pytest.mark.parametrize("separator", [" ", ""])
+    def test_chunks_cover_the_text(self, length, separator):
+        text = separator.join(f"{i:05}" for i in range(length))[:length]
+        chunks = _split_chunks(text)
+        assert all(len(c) <= _CHUNK_SIZE for c in chunks)
+        # Each piece starts inside the one before it, by at least the overlap
+        end = len(chunks[0])
+        for chunk in chunks[1:]:
+            start = text.index(chunk)
+            assert start <= end - _CHUNK_OVERLAP
+            end = start + len(chunk)
+        assert end == length
+
+    async def test_name_deep_in_a_long_text(self):
+        text = _text_with("John Smith", at=20_000, length=50_000)
+        scan = await detect_pii(text, _client(_finds("John Smith")))
+        assert [(e.start, e.end) for e in scan.entities] == [(20_000, 20_010)]
+        assert not scan.degraded
+
+    @pytest.mark.parametrize("at", range(_CHUNK_SIZE - 12, _CHUNK_SIZE + 3))
+    async def test_name_on_a_chunk_edge(self, at):
+        """Whichever side of the edge it falls, it is found whole and once."""
+        text = _text_with("John Smith", at=at, length=20_000)
+        scan = await detect_pii(text, _client(_finds("John Smith")))
+        assert [(e.start, e.value) for e in scan.entities] == [(at, "John Smith")]
+
+    async def test_name_in_an_overlap_is_reported_once(self):
+        at = _CHUNK_SIZE - _CHUNK_OVERLAP // 2
+        text = _text_with("John Smith", at=at, length=12_000)
+        client = _client(_finds("John Smith"))
+        assert sum("John Smith" in c for c in _split_chunks(text)) == 2
+        scan = await detect_pii(text, client)
+        assert [e.start for e in scan.entities] == [at]
+
+    async def test_whole_name_beats_a_surer_part_of_it(self):
+        reply = json.dumps(
+            [
+                {"type": "PERSON_NAME", "value": "John", "confidence": 0.99},
+                {"type": "PERSON_NAME", "value": "John Smith", "confidence": 0.8},
+            ]
+        )
+        text = "John Smith called. John left."
+        scan = await detect_pii(text, _client(lambda _: reply))
+        assert (
+            redact_text(text, scan.entities)
+            == "[PERSON_NAME] called. [PERSON_NAME] left."
+        )
+
+    @pytest.mark.parametrize(
+        "bad", ["Ann Lee", None, 7, {"type": "PERSON_NAME"}, {"value": ["Ann Lee"]}]
+    )
+    async def test_bad_item_does_not_drop_the_good_ones(self, bad):
+        good = {"type": "PERSON_NAME", "value": "John Smith", "confidence": 0.9}
+        scan = await detect_pii(
+            "John Smith met Ann Lee.", _client(lambda _: json.dumps([bad, good]))
+        )
+        assert [e.value for e in scan.entities] == ["John Smith"]
+        assert scan.degraded
+
+    @pytest.mark.parametrize("confidence", ['"high"', "null", "NaN", "[]"])
+    async def test_odd_confidence_or_type_keeps_the_name(self, confidence):
+        reply = f'[{{"type": null, "value": "Ann", "confidence": {confidence}}}]'
+        scan = await detect_pii("Ann left.", _client(lambda _: reply))
+        assert [(e.type, e.value, e.confidence) for e in scan.entities] == [
+            ("UNKNOWN", "Ann", 0.7)
+        ]
+        assert not scan.degraded
+
+    async def test_name_that_is_not_in_the_text_degrades(self):
+        """A name the model reworded can't be redacted, so say so."""
+        reply = '[{"type": "PERSON_NAME", "value": "John Smith"}]'
+        scan = await detect_pii("John\nSmith called.", _client(lambda _: reply))
+        assert scan.entities == []
+        assert scan.degraded
+
+    @pytest.mark.parametrize("reply", ["Sorry, I can't.", "", '{"value": "Ann"}'])
+    async def test_unreadable_reply_degrades(self, reply):
+        scan = await detect_pii("Ann: a@b.com", _client(lambda _: reply))
+        assert [e.type for e in scan.entities] == ["EMAIL"]
+        assert scan.degraded
+
+    async def test_model_error_keeps_the_regex_findings(self):
+        client = MagicMock()
+        client.responses.create = AsyncMock(side_effect=RuntimeError("model down"))
+        scan = await detect_pii("Ann: a@b.com", client)
+        assert [e.type for e in scan.entities] == ["EMAIL"]
+        assert scan.degraded
+
+    async def test_one_failed_chunk_keeps_the_others(self):
+        def reply(chunk: str) -> str:
+            if "Ann Lee" in chunk:
+                raise RuntimeError("timed out")
+            return _finds("John Smith")(chunk)
+
+        text = "Ann Lee " + _text_with("John Smith", at=20_000, length=30_000)
+        scan = await detect_pii(text, _client(reply))
+        assert [e.value for e in scan.entities] == ["John Smith"]
+        assert scan.degraded
+
+    async def test_clean_scan_is_not_degraded(self):
+        scan = await detect_pii("Nothing here.", _client(lambda _: "```json\n[]\n```"))
+        assert scan.entities == []
+        assert not scan.degraded

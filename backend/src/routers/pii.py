@@ -31,6 +31,10 @@ class PIIDetectRequest(BaseModel):
 
 class PIIDetectResponse(BaseModel):
     entities: list[PIIEntityModel]
+    degraded: bool = Field(
+        ...,
+        description="True if the AI pass was incomplete, so names, addresses and other contextual PII may be missing.",
+    )
 
 
 class PIIRedactRequest(BaseModel):
@@ -50,7 +54,7 @@ class PIIRedactResponse(BaseModel):
 @router.post("/detect", response_model=PIIDetectResponse)
 async def detect(body: PIIDetectRequest, state: StateDep) -> PIIDetectResponse:
     """Detect PII in the given text using regex + LLM hybrid approach."""
-    entities = await detect_pii(body.text, state.translation_model)
+    scan = await detect_pii(body.text, state.translation_model)
     return PIIDetectResponse(
         entities=[
             PIIEntityModel(
@@ -61,8 +65,9 @@ async def detect(body: PIIDetectRequest, state: StateDep) -> PIIDetectResponse:
                 confidence=e.confidence,
                 source=e.source,
             )
-            for e in entities
-        ]
+            for e in scan.entities
+        ],
+        degraded=scan.degraded,
     )
 
 

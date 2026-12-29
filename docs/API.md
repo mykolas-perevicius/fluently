@@ -171,9 +171,12 @@ Detect personally identifiable information in text using a hybrid approach: rege
     { "type": "PERSON_NAME", "value": "John Smith", "start": 8, "end": 18, "confidence": 0.85, "source": "llm" },
     { "type": "EMAIL", "value": "john@example.com", "start": 22, "end": 38, "confidence": 0.95, "source": "regex" },
     { "type": "PHONE", "value": "555-123-4567", "start": 42, "end": 54, "confidence": 0.95, "source": "regex" }
-  ]
+  ],
+  "degraded": false
 }
 ```
+
+`degraded` is `true` when the LLM pass was incomplete (the model failed or timed out, or part of its reply was unusable). The regex findings are still there, but names, addresses and organizations may be missing. Show this to the user before they rely on the scan.
 
 ---
 

@@ -204,7 +204,7 @@ translateText(contents, targetLang, sourceLang?, signal?) → Promise<string[]>
 translateImage(imageBase64, targetLang, sourceLang?) → Promise<{ text, textType }>
 translateDocument(chunks, targetLang, sourceLang?, onProgress?, signal?) → Promise<string[]>
 translateDocumentFormatted(file, targetLang, sourceLang?, signal?) → Promise<{ plaintext, markdown, latex, pageCount, blockCount }>
-detectPII(text) → Promise<{ entities: PIIEntity[] }>
+detectPII(text) → Promise<{ entities: PIIEntity[], degraded: boolean }>
 redactPII(text, entities, strategy) → Promise<{ redacted_text, redaction_count }>
 ```
 
@@ -241,7 +241,8 @@ Frontend shows format tabs: [Plain] [Markdown] [LaTeX] with download buttons
 ```
 User enables PII toggle → POST /pii/detect sends extracted text
   → Regex pass: emails, phones, SSNs, credit cards, IPs (confidence: 0.95)
-  → LLM pass: names, addresses, organizations (parallel with regex)
+  → LLM pass: names, addresses, organizations (parallel with regex, long text in overlapping chunks)
+  → Response is marked `degraded` if any of the LLM pass failed; the frontend warns before translating
   → Deduplicate overlapping spans (prefer higher confidence)
   → Frontend highlights entities, user confirms which to redact
   → POST /pii/redact applies chosen strategy (mask/asterisk/synthetic)
