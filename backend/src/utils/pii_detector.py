@@ -89,6 +89,18 @@ Text to analyze:
 """
 
 
+def _find_all(text: str, value: str) -> list[int]:
+    """Start offsets of every mention of value in text.
+
+    Prefers whole-word matches, so "Ann" doesn't hit "Annual", but falls back
+    to any match rather than drop a value the text runs into another word.
+    """
+    escaped = re.escape(value)
+    whole_word = rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])"
+    matches = [m.start() for m in re.finditer(whole_word, text)]
+    return matches or [m.start() for m in re.finditer(escaped, text)]
+
+
 async def _detect_llm(text: str, client: AsyncOpenAI) -> list[PIIEntity]:
     """Use the LLM to detect contextual PII (names, addresses, etc.)."""
     # Truncate very long texts to avoid overwhelming the model
@@ -118,11 +130,8 @@ async def _detect_llm(text: str, client: AsyncOpenAI) -> list[PIIEntity]:
             value = item.get("value", "")
             if not value:
                 continue
-            # Find the position of this value in the original text
-            start = text.find(value)
-            if start == -1:
-                continue
-            entities.append(
+            # The model lists a value once; every mention has to be redacted
+            entities.extend(
                 PIIEntity(
                     type=item.get("type", "UNKNOWN"),
                     value=value,
@@ -131,6 +140,7 @@ async def _detect_llm(text: str, client: AsyncOpenAI) -> list[PIIEntity]:
                     confidence=min(float(item.get("confidence", 0.7)), 1.0),
                     source="llm",
                 )
+                for start in _find_all(text, value)
             )
         return entities
     except Exception:
@@ -142,12 +152,15 @@ async def _detect_llm(text: str, client: AsyncOpenAI) -> list[PIIEntity]:
 
 
 def _deduplicate(entities: list[PIIEntity]) -> list[PIIEntity]:
-    """Remove overlapping entities, preferring higher confidence."""
+    """Remove overlapping entities, preferring higher confidence, then length."""
     if not entities:
         return []
 
-    # Sort by confidence descending, then by start position
-    sorted_entities = sorted(entities, key=lambda e: (-e.confidence, e.start))
+    # On equal confidence the longer match wins: the phone pattern also matches
+    # the first 12 digits of a card number, which would leave the last 4 visible
+    sorted_entities = sorted(
+        entities, key=lambda e: (-e.confidence, e.start - e.end, e.start)
+    )
     result: list[PIIEntity] = []
     occupied: list[tuple[int, int]] = []
 

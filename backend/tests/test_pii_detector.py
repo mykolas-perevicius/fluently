@@ -7,13 +7,20 @@ LLM-based detection is tested in the router tests via mocks.
 
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import pytest
 
-from utils.pii_detector import PIIEntity, _deduplicate, _detect_regex
-
+from utils.pii_detector import (
+    PIIEntity,
+    _deduplicate,
+    _detect_regex,
+    _find_all,
+    detect_pii,
+)
+from utils.pii_redactor import redact_text
 
 # ── Helpers ───────────────────────────────────────────────────────────
 
@@ -210,3 +217,45 @@ class TestDeduplicate:
     def test_single_entity(self):
         result = _deduplicate([_entity("EMAIL", "x@y.z", 0, 5)])
         assert len(result) == 1
+
+    def test_card_number_beats_the_phone_match_inside_it(self):
+        """The phone pattern covers 12 of the 16 digits; keeping it leaks 4."""
+        text = "Card: 4111 1111 1111 1234"
+        entities = _deduplicate(_detect_regex(text))
+        assert [(e.type, e.value) for e in entities] == [
+            ("CREDIT_CARD", "4111 1111 1111 1234")
+        ]
+        assert redact_text(text, entities) == "Card: [CREDIT_CARD]"
+
+
+# ── Tests for _find_all ───────────────────────────────────────────────
+
+
+class TestFindAll:
+    @pytest.mark.parametrize(
+        "text, value, expected",
+        [
+            ("Ann met Bob. Ann left.", "Ann", [0, 13]),
+            ("Annual review by Ann", "Ann", [17]),
+            ("NameAnnTitle", "Ann", [4]),
+            ("田中さんと田中", "田中", [0, 5]),
+            ("a.b (x) a.b", "a.b", [0, 8]),
+            ("nobody here", "Ann", []),
+        ],
+    )
+    def test_offsets(self, text, value, expected):
+        assert _find_all(text, value) == expected
+
+    async def test_every_mention_of_a_name_is_redacted(self):
+        client = MagicMock()
+        client.responses.create = AsyncMock(
+            return_value=MagicMock(
+                output_text='[{"type": "PERSON_NAME", "value": "John Smith"}]'
+            )
+        )
+        text = "John Smith called. Please ring John Smith back."
+        entities = await detect_pii(text, client)
+        assert (
+            redact_text(text, entities)
+            == "[PERSON_NAME] called. Please ring [PERSON_NAME] back."
+        )
