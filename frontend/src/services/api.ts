@@ -17,6 +17,22 @@ class ApiError extends Error {
   }
 }
 
+/** FastAPI puts the reason in `detail`: a string, or a list for validation errors. */
+async function toApiError(res: Response): Promise<ApiError> {
+  let message = `Request failed (${res.status})`;
+  try {
+    const { detail } = await res.json();
+    if (typeof detail === "string") {
+      message = detail;
+    } else if (Array.isArray(detail)) {
+      message = detail.map((d: { msg: string }) => d.msg).join("; ");
+    }
+  } catch {
+    // Not JSON, e.g. an HTML error page from the proxy
+  }
+  return new ApiError(res.status, message);
+}
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
@@ -30,8 +46,7 @@ async function request<T>(
   });
 
   if (!res.ok) {
-    const text = await res.text().catch(() => "Unknown error");
-    throw new ApiError(res.status, text);
+    throw await toApiError(res);
   }
 
   return res.json() as Promise<T>;
@@ -77,8 +92,7 @@ export async function translateImage(
   });
 
   if (!res.ok) {
-    const text = await res.text().catch(() => "Unknown error");
-    throw new ApiError(res.status, text);
+    throw await toApiError(res);
   }
 
   const text = await res.json() as string;
@@ -145,8 +159,7 @@ export async function translateDocumentFormatted(
   });
 
   if (!res.ok) {
-    const text = await res.text().catch(() => "Unknown error");
-    throw new ApiError(res.status, text);
+    throw await toApiError(res);
   }
 
   const data = await res.json();

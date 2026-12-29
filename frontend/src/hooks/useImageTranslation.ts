@@ -17,7 +17,7 @@ export function useImageTranslation(
   const delayTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const handleFileSelect = useCallback((file: File) => {
-    const allowedTypes = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+    const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
     if (!allowedTypes.includes(file.type)) {
       setError("Unsupported format. Use JPG, PNG, or WEBP.");
       return;

@@ -253,7 +253,7 @@ export function TranslatePage() {
                   {error}
                 </div>
               ) : translatedText ? (
-                <p className="text-[17px] leading-relaxed text-white">
+                <p className="text-[17px] leading-relaxed text-white whitespace-pre-wrap">
                   {translatedText}
                 </p>
               ) : (

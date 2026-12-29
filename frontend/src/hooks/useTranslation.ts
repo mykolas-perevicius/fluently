@@ -37,27 +37,30 @@ export function useTranslation(
 
   const doTranslate = useCallback(
     async (text: string, source: string | undefined, target: string) => {
+      // Cancel any in-flight request
+      abortRef.current?.abort();
+
       if (!text.trim()) {
         setTranslatedText("");
         setError(null);
         return;
       }
 
-      // Cancel any in-flight request
-      abortRef.current?.abort();
-      abortRef.current = new AbortController();
+      const controller = new AbortController();
+      abortRef.current = controller;
 
       setIsLoading(true);
       setError(null);
 
       try {
-        const result = await translateText([text], target, source, abortRef.current.signal);
+        const result = await translateText([text], target, source, controller.signal);
         setTranslatedText(result[0] ?? "");
       } catch (err) {
         if (err instanceof Error && err.name === "AbortError") return;
         setError(err instanceof Error ? err.message : "Translation failed");
       } finally {
-        setIsLoading(false);
+        // An aborted request must not hide the spinner of the one that replaced it
+        if (abortRef.current === controller) setIsLoading(false);
       }
     },
     [],
