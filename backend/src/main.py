@@ -86,11 +86,16 @@ async def main(_app: FastAPI):
     logger.info(f"System memory: {system_mem:.1f} GB")
 
     async with httpx.AsyncClient() as client:
-        await client.post(
-            f"{ollama_base}/api/generate",
-            json={"model": config.LLM_MODEL, "keep_alive": -1},
-            timeout=120,
-        )
+        # Preloading only saves the first request some time, so don't let a slow
+        # or missing Ollama stop the API from starting
+        try:
+            await client.post(
+                f"{ollama_base}/api/generate",
+                json={"model": config.LLM_MODEL, "keep_alive": -1},
+                timeout=120,
+            )
+        except httpx.HTTPError as e:
+            logger.warning(f"Could not preload '{config.LLM_MODEL}': {e!r}")
 
         # Check if vision model can fit in memory before loading
         vision_size = await _get_model_size_gb(
