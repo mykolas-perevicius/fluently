@@ -5,7 +5,7 @@ Hybrid approach:
   1. Regex patterns for structured PII (high confidence, fast)
   2. LLM (Ollama 12b) for contextual PII (names, addresses, organizations)
 
-Both run in parallel, then results are merged and deduplicated.
+Both run in parallel, then overlapping findings are merged.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import logging
 import math
 import re
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from openai import AsyncOpenAI
@@ -200,19 +200,6 @@ async def _ask_llm(chunk: str, client: AsyncOpenAI) -> list[Any]:
     return _parse_reply(response.output_text)
 
 
-def _drop_nested(entities: list[PIIEntity]) -> list[PIIEntity]:
-    """Drop findings that repeat, or lie inside, another one.
-
-    Two pieces can report the same mention, and one may see only "John" where
-    the other sees "John Smith". Keeping "John" would leave "Smith" visible.
-    """
-    result: list[PIIEntity] = []
-    for entity in sorted(entities, key=lambda e: (e.start, -e.end, -e.confidence)):
-        if not result or entity.end > result[-1].end:
-            result.append(entity)
-    return result
-
-
 async def _detect_llm(text: str, client: AsyncOpenAI) -> PIIScan:
     """Use the LLM to detect contextual PII (names, addresses, etc.).
 
@@ -240,46 +227,49 @@ async def _detect_llm(text: str, client: AsyncOpenAI) -> PIIScan:
                 degraded = True
             else:
                 entities.extend(found)
-    return PIIScan(_drop_nested(entities), degraded)
+    return PIIScan(entities, degraded)
 
 
 # ── Public API ──────────────────────────────────────────────────────
 
 
-def _deduplicate(entities: list[PIIEntity]) -> list[PIIEntity]:
-    """Remove overlapping entities, preferring higher confidence, then length."""
-    if not entities:
-        return []
+def merge_overlapping(entities: list[PIIEntity]) -> list[PIIEntity]:
+    """Combine findings that share characters, so nothing any of them saw is left out.
 
-    # On equal confidence the longer match wins: the phone pattern also matches
-    # the first 12 digits of a card number, which would leave the last 4 visible
-    sorted_entities = sorted(
-        entities, key=lambda e: (-e.confidence, e.start - e.end, e.start)
-    )
-    result: list[PIIEntity] = []
-    occupied: list[tuple[int, int]] = []
+    Picking one of two overlapping findings would leave the rest of the other
+    visible: "@example.com" next to a redacted name, or "Smith" when another
+    piece of the text only showed "John". The longest one gives the type.
+    """
+    merged: list[PIIEntity] = []
+    longest = 0
+    # At the same start the longer one comes first, then the surer one
+    for entity in sorted(entities, key=lambda e: (e.start, -e.end, -e.confidence)):
+        length = entity.end - entity.start
+        if not merged or entity.start >= merged[-1].end:
+            merged.append(entity)
+            longest = length
+            continue
 
-    for entity in sorted_entities:
-        # Check if this entity overlaps with any already-accepted entity
-        overlaps = any(
-            entity.start < occ_end and entity.end > occ_start
-            for occ_start, occ_end in occupied
+        last = merged[-1]
+        if entity.end <= last.end:
+            continue
+        merged[-1] = replace(
+            entity if length > longest else last,
+            start=last.start,
+            end=entity.end,
+            value=last.value + entity.value[last.end - entity.start :],
         )
-        if not overlaps:
-            result.append(entity)
-            occupied.append((entity.start, entity.end))
-
-    # Return sorted by position for consistent ordering
-    return sorted(result, key=lambda e: e.start)
+        longest = max(longest, length)
+    return merged
 
 
 async def detect_pii(text: str, client: AsyncOpenAI) -> PIIScan:
-    """Detect PII using both regex and LLM in parallel, then deduplicate."""
+    """Detect PII using both regex and LLM in parallel, then merge."""
     regex_results, llm_scan = await asyncio.gather(
         asyncio.to_thread(_detect_regex, text),
         _detect_llm(text, client),
     )
     return PIIScan(
-        entities=_deduplicate(regex_results + llm_scan.entities),
+        entities=merge_overlapping(regex_results + llm_scan.entities),
         degraded=llm_scan.degraded,
     )

@@ -1,7 +1,7 @@
 """
 Tests for PII detection (utils/pii_detector).
 
-Focuses on the regex-based detection and deduplication logic.
+Focuses on the regex-based detection and merging of overlaps.
 The LLM pass runs against a fake client that answers from what it is sent.
 """
 
@@ -20,11 +20,11 @@ from utils.pii_detector import (
     _CHUNK_SIZE,
     _LLM_PROMPT,
     PIIEntity,
-    _deduplicate,
     _detect_regex,
     _find_all,
     _split_chunks,
     detect_pii,
+    merge_overlapping,
 )
 from utils.pii_redactor import redact_text
 
@@ -170,64 +170,78 @@ class TestDetectRegex:
         assert _detect_regex("") == []
 
 
-# ── Tests for _deduplicate ────────────────────────────────────────────
+# ── Tests for merge_overlapping ────────────────────────────────────────────
 
 
-class TestDeduplicate:
+class TestMergeOverlapping:
     def test_empty_list(self):
-        assert _deduplicate([]) == []
+        assert merge_overlapping([]) == []
 
     def test_no_overlaps_passes_through(self):
         entities = [
             _entity("EMAIL", "a@b.com", 0, 7),
             _entity("SSN", "111-22-3333", 20, 31),
         ]
-        result = _deduplicate(entities)
+        result = merge_overlapping(entities)
         assert len(result) == 2
 
-    def test_overlapping_keeps_higher_confidence(self):
-        low = _entity("PHONE", "123-456-7890", 0, 12, confidence=0.7, source="llm")
-        high = _entity("SSN", "123-45-6789", 0, 11, confidence=0.95, source="regex")
-        result = _deduplicate([low, high])
-        assert len(result) == 1
-        assert result[0].type == "SSN"
-        assert result[0].confidence == 0.95
+    def test_longer_match_beats_a_surer_part_of_it(self):
+        whole = _entity("PHONE", "123-456-7890", 0, 12, confidence=0.7, source="llm")
+        part = _entity("SSN", "123-45-6789", 0, 11, confidence=0.95, source="regex")
+        assert merge_overlapping([part, whole]) == [whole]
 
     def test_identical_entities_deduped(self):
         e1 = _entity("EMAIL", "a@b.com", 5, 12, confidence=0.95)
         e2 = _entity("EMAIL", "a@b.com", 5, 12, confidence=0.90, source="llm")
-        result = _deduplicate([e1, e2])
+        result = merge_overlapping([e1, e2])
         assert len(result) == 1
         assert result[0].confidence == 0.95
 
     def test_non_overlapping_same_type_preserved(self):
         e1 = _entity("EMAIL", "a@b.com", 0, 7)
         e2 = _entity("EMAIL", "c@d.com", 20, 27)
-        result = _deduplicate([e1, e2])
+        result = merge_overlapping([e1, e2])
         assert len(result) == 2
 
     def test_result_sorted_by_position(self):
         e1 = _entity("SSN", "111-22-3333", 50, 61)
         e2 = _entity("EMAIL", "a@b.com", 10, 17)
-        result = _deduplicate([e1, e2])
+        result = merge_overlapping([e1, e2])
         assert result[0].start < result[1].start
 
-    def test_partial_overlap_keeps_higher_confidence(self):
-        """Entity that starts within another's range is considered overlapping."""
-        e1 = _entity("PHONE", "123-456-7890", 0, 12, confidence=0.95)
-        e2 = _entity("SSN", "456-78-9012", 4, 15, confidence=0.80)
-        result = _deduplicate([e1, e2])
-        assert len(result) == 1
-        assert result[0].type == "PHONE"
+    def test_partial_overlaps_are_covered_from_end_to_end(self):
+        text = "At Smith Lane Corp Ltd today"
+        entities = [
+            _entity("ORGANIZATION", "Lane Corp Ltd", 9, 22, confidence=0.6),
+            _entity("PERSON_NAME", "Smith Lane", 3, 13, confidence=0.99),
+        ]
+        merged = merge_overlapping(entities)
+        assert [(e.type, e.value, e.start, e.end) for e in merged] == [
+            ("ORGANIZATION", "Smith Lane Corp Ltd", 3, 22)
+        ]
+        assert redact_text(text, merged) == "At [ORGANIZATION] today"
+
+    def test_adjacent_entities_stay_apart(self):
+        entities = [_entity("SSN", "111", 0, 3), _entity("PHONE", "222", 3, 6)]
+        assert merge_overlapping(entities) == entities
+
+    async def test_name_inside_an_email_does_not_uncover_the_rest(self):
+        """The model is often surer of a name than the pattern is of the address."""
+        reply = '[{"type": "PERSON_NAME", "value": "john.smith", "confidence": 0.99}]'
+        text = "Write to john.smith@example.com or ask john.smith."
+        scan = await detect_pii(text, _client(lambda _: reply))
+        assert (
+            redact_text(text, scan.entities) == "Write to [EMAIL] or ask [PERSON_NAME]."
+        )
 
     def test_single_entity(self):
-        result = _deduplicate([_entity("EMAIL", "x@y.z", 0, 5)])
+        result = merge_overlapping([_entity("EMAIL", "x@y.z", 0, 5)])
         assert len(result) == 1
 
     def test_card_number_beats_the_phone_match_inside_it(self):
         """The phone pattern covers 12 of the 16 digits; keeping it leaks 4."""
         text = "Card: 4111 1111 1111 1234"
-        entities = _deduplicate(_detect_regex(text))
+        entities = merge_overlapping(_detect_regex(text))
         assert [(e.type, e.value) for e in entities] == [
             ("CREDIT_CARD", "4111 1111 1111 1234")
         ]

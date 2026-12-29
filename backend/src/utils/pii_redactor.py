@@ -10,10 +10,8 @@ Applies chosen redaction to detected PII entities:
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from utils.pii_detector import PIIEntity
+from utils.pii_detector import PIIEntity, merge_overlapping
 
 
 class RedactionStrategy(StrEnum):
@@ -55,13 +53,11 @@ def redact_text(
 ) -> str:
     """Replace PII entities in text using the chosen strategy.
 
-    Entities are processed from end to start to preserve character offsets.
+    Overlapping entities are replaced as one. Entities are processed from end
+    to start to preserve character offsets.
     """
-    # Sort by start position descending so replacements don't shift offsets
-    sorted_entities = sorted(entities, key=lambda e: e.start, reverse=True)
-
     result = text
-    for entity in sorted_entities:
+    for entity in reversed(merge_overlapping(entities)):
         replacement = _replacement(entity, strategy)
         result = result[: entity.start] + replacement + result[entity.end :]
 

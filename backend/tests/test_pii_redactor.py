@@ -12,8 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import pytest
 
 from utils.pii_detector import PIIEntity
-from utils.pii_redactor import RedactionStrategy, _SYNTHETIC_DATA, redact_text
-
+from utils.pii_redactor import _SYNTHETIC_DATA, RedactionStrategy, redact_text
 
 # ── Helpers ───────────────────────────────────────────────────────────
 
@@ -231,3 +230,26 @@ class TestReverseSortByStart:
         ]
         result = redact_text(text, entities, RedactionStrategy.MASK)
         assert result == "X [EMAIL] Y [SSN] Z"
+
+
+# ── Overlaps ─────────────────────────────────────────────────────────
+
+
+class TestOverlaps:
+    """/pii/redact takes entities from any caller, so they may overlap."""
+
+    def test_nested_entity_leaves_no_leftovers(self):
+        text = "Mail jo@b.com now"
+        entities = [
+            _entity("PERSON_NAME", "jo", 5, 7),
+            _entity("EMAIL", "jo@b.com", 5, 13),
+        ]
+        assert redact_text(text, entities) == "Mail [EMAIL] now"
+
+    def test_long_label_inside_a_longer_entity(self):
+        text = "1 Ann Lee Street, Paris"
+        entities = [
+            _entity("PERSON_NAME", "Ann", 2, 5),
+            _entity("ADDRESS", text, 0, len(text)),
+        ]
+        assert redact_text(text, entities) == "[ADDRESS]"

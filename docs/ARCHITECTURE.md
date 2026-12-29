@@ -242,7 +242,7 @@ User enables PII toggle → POST /pii/detect sends extracted text
   → Regex pass: emails, phones, SSNs, credit cards, IPs (confidence: 0.95)
   → LLM pass: names, addresses, organizations (parallel with regex, long text in overlapping chunks)
   → Response is marked `degraded` if any of the LLM pass failed; the frontend warns before translating
-  → Deduplicate overlapping spans (prefer higher confidence)
+  → Merge overlapping findings, so everything any of them covers is redacted
   → Frontend highlights entities, user confirms which to redact
   → POST /pii/redact applies chosen strategy (mask/asterisk/synthetic)
   → Redacted text fed into translation pipeline
