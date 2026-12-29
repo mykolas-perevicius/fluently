@@ -67,3 +67,27 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  docker:
+    name: Docker (build + start)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build backend
+        run: docker build -t fluently-backend backend
+
+      - name: Build frontend
+        run: docker build -t fluently-frontend frontend
+
+      - name: Backend image has what it needs
+        run: |
+          docker run --rm -w /app/src fluently-backend /app/.venv/bin/python -c "import main"
+          docker run --rm fluently-backend tesseract --list-langs
+
+      - name: Frontend serves the page and the PDF worker
+        run: |
+          # nginx doesn't start unless the name in its proxy_pass resolves
+          docker run -d --name web -p 5173:80 --add-host backend:127.0.0.1 fluently-frontend
+          python3 scripts/check_frontend.py http://localhost:5173 || { docker logs web; exit 1; }

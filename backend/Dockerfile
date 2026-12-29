@@ -12,11 +12,9 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 ENV UV_PYTHON_DOWNLOADS=never
 
 WORKDIR /app
-COPY pyproject.toml uv.lock* .
+COPY pyproject.toml uv.lock ./
 
-# Pre-install pybind11<3 (fasttext 0.9.3 is incompatible with pybind11>=3)
-RUN uv venv && uv pip install 'pybind11<3'
-RUN uv sync --frozen --no-dev 2>/dev/null || uv sync --no-dev
+RUN uv sync --frozen --no-dev
 
 COPY . .
 

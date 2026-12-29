@@ -61,6 +61,5 @@ ignore = ["E501"]
 "src/utils/language.py" = ["N815"]
 
 [tool.uv]
-# fasttext 0.9.3 is incompatible with pybind11>=3 (ssize_t, API changes).
-# Use no-build-isolation so we can pre-install pybind11<3 before building.
+# Build fasttext with the pybind11 in uv.lock, not whichever is newest that day
 no-build-isolation-package = ["fasttext"]
