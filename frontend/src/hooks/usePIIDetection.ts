@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef } from "react";
 import { detectPII, redactPII } from "../services/api";
 import type { PIIEntity, RedactionStrategy } from "../types";
 
@@ -14,9 +14,17 @@ export interface PIIDetectionState {
   strategy: RedactionStrategy;
   setStrategy: (s: RedactionStrategy) => void;
   redactedText: string | null;
-  detect: (text: string) => Promise<void>;
-  redact: (text: string) => Promise<string>;
+  error: string | null;
+  /** Resolves to null if the scan failed (see `error`) or was reset meanwhile. */
+  detect: (text: string) => Promise<PIIEntity[] | null>;
+  /** Resolves to null if redaction failed (see `error`) or was reset meanwhile. */
+  redact: (text: string) => Promise<string | null>;
   reset: () => void;
+}
+
+function describe(step: string, err: unknown): string {
+  const reason = err instanceof Error ? err.message : "unknown error";
+  return `${step} failed, so nothing was translated: ${reason}`;
 }
 
 export function usePIIDetection(): PIIDetectionState {
@@ -52,39 +60,56 @@ export function usePIIDetection(): PIIDetectionState {
     setSelectedIndices(new Set());
   }, []);
 
+  const [error, setError] = useState<string | null>(null);
+  const runRef = useRef(0);
+
   const detect = useCallback(async (text: string) => {
+    const run = ++runRef.current;
     setIsDetecting(true);
     setEntities([]);
     setSelectedIndices(new Set());
     setRedactedText(null);
+    setError(null);
     try {
-      const result = await detectPII(text);
-      setEntities(result.entities as PIIEntity[]);
+      const found = (await detectPII(text)).entities;
+      if (run !== runRef.current) return null;
+      setEntities(found);
       // Auto-select all entities by default
-      setSelectedIndices(new Set(result.entities.map((_, i) => i)));
-    } catch {
-      // Detection is best-effort; don't block the workflow
-      setEntities([]);
+      setSelectedIndices(new Set(found.map((_, i) => i)));
+      return found;
+    } catch (err) {
+      if (run === runRef.current) setError(describe("PII scan", err));
+      return null;
     } finally {
-      setIsDetecting(false);
+      if (run === runRef.current) setIsDetecting(false);
     }
   }, []);
 
   const redact = useCallback(
-    async (text: string): Promise<string> => {
+    async (text: string) => {
       if (selectedEntities.length === 0) return text;
 
-      const result = await redactPII(text, selectedEntities, strategy);
-      setRedactedText(result.redacted_text);
-      return result.redacted_text;
+      const run = ++runRef.current;
+      setError(null);
+      try {
+        const redacted = (await redactPII(text, selectedEntities, strategy)).redacted_text;
+        if (run !== runRef.current) return null;
+        setRedactedText(redacted);
+        return redacted;
+      } catch (err) {
+        if (run === runRef.current) setError(describe("Redaction", err));
+        return null;
+      }
     },
     [selectedEntities, strategy],
   );
 
   const reset = useCallback(() => {
+    runRef.current++;
     setEntities([]);
     setSelectedIndices(new Set());
     setRedactedText(null);
+    setError(null);
     setIsDetecting(false);
   }, []);
 
@@ -100,6 +125,7 @@ export function usePIIDetection(): PIIDetectionState {
     strategy,
     setStrategy,
     redactedText,
+    error,
     detect,
     redact,
     reset,

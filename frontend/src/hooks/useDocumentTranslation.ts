@@ -46,7 +46,8 @@ export interface DocumentTranslationState {
   progress: { completed: number; total: number } | null;
   handleFileSelect: (file: File) => void;
   removeFile: () => void;
-  translate: () => void;
+  /** Translates `text` if given (e.g. a redacted copy), else the extracted text. */
+  translate: (text?: string) => void;
   // Formatted output (PDF only)
   isPdf: boolean;
   formattedOutput: FormattedDocumentOutput | null;
@@ -69,6 +70,7 @@ export function useDocumentTranslation(
   const [formattedOutput, setFormattedOutput] = useState<FormattedDocumentOutput | null>(null);
   const [activeFormat, setActiveFormat] = useState<OutputFormat>("plaintext");
   const abortRef = useRef<AbortController | undefined>(undefined);
+  const extractionRun = useRef(0);
 
   const isPdf = useMemo(
     () => file?.type === "application/pdf" || (file?.name?.toLowerCase().endsWith(".pdf") ?? false),
@@ -87,8 +89,12 @@ export function useDocumentTranslation(
     setProgress(null);
     setIsExtracting(true);
 
+    // Ignore this extraction if another file is picked, or this one removed
+    const run = ++extractionRun.current;
+
     extractDocument(f)
       .then((result) => {
+        if (run !== extractionRun.current) return;
         setExtraction(result);
         if (!result.supported) {
           setError(`${result.formatName} format is not yet supported. Coming soon!`);
@@ -97,14 +103,18 @@ export function useDocumentTranslation(
         }
       })
       .catch((err) => {
+        if (run !== extractionRun.current) return;
         setError(err instanceof Error ? err.message : "Failed to extract text");
         setExtraction(null);
       })
-      .finally(() => setIsExtracting(false));
+      .finally(() => {
+        if (run === extractionRun.current) setIsExtracting(false);
+      });
   }, []);
 
   const removeFile = useCallback(() => {
     abortRef.current?.abort();
+    extractionRun.current++;
     setFile(null);
     setExtraction(null);
     setTranslatedText("");
@@ -116,13 +126,14 @@ export function useDocumentTranslation(
     setIsTranslating(false);
   }, []);
 
-  const translate = useCallback(() => {
-    if (!extraction?.text?.trim()) return;
+  const translate = useCallback((text = extraction?.text) => {
+    if (!text?.trim()) return;
 
     abortRef.current?.abort();
-    abortRef.current = new AbortController();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
-    const chunks = chunkText(extraction.text);
+    const chunks = chunkText(text);
     setIsTranslating(true);
     setError(null);
     setTranslatedText("");
@@ -134,7 +145,7 @@ export function useDocumentTranslation(
       targetLanguage,
       sourceLanguage,
       (completed, total) => setProgress({ completed, total }),
-      abortRef.current.signal,
+      controller.signal,
     )
       .then((results) => {
         setTranslatedText(results.join("\n\n"));
@@ -144,7 +155,7 @@ export function useDocumentTranslation(
         setError(err instanceof Error ? err.message : "Translation failed");
       })
       .finally(() => {
-        setIsTranslating(false);
+        if (abortRef.current === controller) setIsTranslating(false);
       });
   }, [extraction, targetLanguage, sourceLanguage]);
 
@@ -152,7 +163,8 @@ export function useDocumentTranslation(
     if (!file || !isPdf) return;
 
     abortRef.current?.abort();
-    abortRef.current = new AbortController();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     setIsTranslating(true);
     setError(null);
@@ -164,7 +176,7 @@ export function useDocumentTranslation(
       file,
       targetLanguage,
       sourceLanguage,
-      abortRef.current.signal,
+      controller.signal,
     )
       .then((result) => {
         setFormattedOutput(result);
@@ -176,7 +188,7 @@ export function useDocumentTranslation(
         setError(err instanceof Error ? err.message : "Formatted translation failed");
       })
       .finally(() => {
-        setIsTranslating(false);
+        if (abortRef.current === controller) setIsTranslating(false);
       });
   }, [file, isPdf, targetLanguage, sourceLanguage]);
 

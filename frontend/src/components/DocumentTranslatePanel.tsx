@@ -123,19 +123,18 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
 
   const handleTranslate = async () => {
     if (pii.isEnabled && extraction?.text) {
-      await pii.detect(extraction.text);
-      // After detection, user reviews entities, then clicks translate again
-      return;
+      const found = await pii.detect(extraction.text);
+      // Entities found: the user reviews them first. Scan failed: don't translate.
+      if (found?.length !== 0) return;
     }
     translate();
   };
 
   const handleTranslateWithPII = async () => {
     // User has reviewed PII entities and confirmed — redact then translate
-    if (pii.selectedEntities.length > 0 && extraction?.text) {
-      await pii.redact(extraction.text);
-    }
-    translate();
+    if (!extraction?.text) return;
+    const redacted = await pii.redact(extraction.text);
+    if (redacted !== null) translate(redacted);
   };
 
   const isSupported = extraction?.supported ?? true;
@@ -358,14 +357,14 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
               <div className="flex flex-col gap-2">
                 {/* Standard translate */}
                 <button
-                  onClick={pii.isEnabled && pii.entities.length === 0 ? handleTranslate : translate}
+                  onClick={handleTranslate}
                   className="w-full py-3 rounded-xl bg-gradient-to-r from-accent-cyan to-accent-purple text-white text-sm font-display font-semibold hover:brightness-110 transition-all"
                 >
                   {pii.isEnabled && pii.entities.length === 0 ? "Scan PII & Translate" : "Translate Document"}
                 </button>
 
-                {/* Formatted translate (PDF only) */}
-                {isPdf && (
+                {/* Formatted translate (PDF only). It sends the original file, so PII can't be redacted */}
+                {isPdf && !pii.isEnabled && (
                   <button
                     onClick={translateFormatted}
                     className="w-full py-3 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-500 text-white text-sm font-display font-semibold hover:brightness-110 transition-all flex items-center justify-center gap-2"
@@ -409,6 +408,10 @@ export function DocumentTranslatePanel(props: DocumentTranslationState) {
                 <div className="w-4 h-4 border-2 border-accent-purple border-t-transparent rounded-full animate-spin" />
                 <span className="text-sm font-display">Extracting text...</span>
               </div>
+            )}
+
+            {pii.error && (
+              <p role="alert" className="text-red-400 text-sm mt-2">{pii.error}</p>
             )}
 
             {/* PII detecting spinner */}
