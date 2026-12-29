@@ -10,13 +10,11 @@ backend/
 │   ├── main.py           # App factory, lifespan, router registration
 │   ├── config.py         # Environment-based configuration
 │   ├── dependencies.py   # FastAPI dependency injection
-│   ├── routers/          # HTTP layer (thin — delegates to services)
-│   │   ├── translate.py  # POST /translate/, POST /translate/image
+│   ├── routers/          # HTTP layer, translation prompts and LLM calls
+│   │   ├── translate.py  # POST /translate/, POST /translate/image, POST /translate/document
+│   │   ├── pii.py        # POST /pii/detect, POST /pii/redact
 │   │   └── health.py     # GET /health
-│   ├── services/         # Business logic (testable, no HTTP concerns)
-│   │   ├── translation.py
-│   │   └── detection.py
-│   └── utils/            # Pure utilities
+│   └── utils/            # Domain logic: OCR, PDF layout, renderers, PII
 │       └── language.py   # LanguageCode enum, LANGUAGES map, detect_language()
 ├── models/
 │   └── fasttext/         # FastText LID model (not checked in — download separately)
@@ -59,5 +57,4 @@ All configuration is via environment variables. See `../.env.example` for the fu
 | `LLM_API_KEY` | `ollama` | LLM API key |
 | `LLM_MODEL` | `translategemma:12b` | Model name |
 | `FASTTEXT_MODEL_PATH` | `models/fasttext/lid.176.bin` | Path to FastText model |
-| `DETECTION_CONFIDENCE_THRESHOLD` | `0.6827` | Min confidence for language detection |
 | `CORS_ORIGINS` | `http://localhost:5173,...` | Allowed CORS origins |

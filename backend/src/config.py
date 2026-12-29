@@ -20,9 +20,6 @@ TESSERACT_CMD: str = os.getenv("TESSERACT_CMD", "")
 FASTTEXT_MODEL_PATH: str = os.getenv(
     "FASTTEXT_MODEL_PATH", "models/fasttext/lid.176.bin"
 )
-DETECTION_CONFIDENCE_THRESHOLD: float = float(
-    os.getenv("DETECTION_CONFIDENCE_THRESHOLD", "0.6827")
-)
 
 # ── Server ────────────────────────────────────────────────────────────
 HOST: str = os.getenv("HOST", "0.0.0.0")

@@ -47,7 +47,7 @@ brew install uv node ollama tesseract tesseract-lang
 | Tool | Purpose |
 |:-----|:--------|
 | **[uv](https://github.com/astral-sh/uv)** | Python package manager (installs Python 3.14 automatically) |
-| **[Node.js](https://nodejs.org/) 20+** | Frontend toolchain |
+| **[Node.js](https://nodejs.org/) 22+** | Frontend toolchain |
 | **[Ollama](https://ollama.com/)** | Local LLM inference |
 | **[Tesseract](https://github.com/tesseract-ocr/tesseract)** | OCR engine for printed text; `tesseract-lang` adds every language but English |
 
@@ -134,7 +134,7 @@ cd frontend && npm run dev
 │         │                 │               │               │
 │         ▼                 ▼               ▼               │
 │  ┌────────────────────────────────────────────────┐      │
-│  │              Service Layer                      │      │
+│  │              Domain Logic (utils/)              │      │
 │  │                                                 │      │
 │  │  Translation · Language Detection · PII · PDF   │      │
 │  └───────────────────┬─────────────────────────────┘      │

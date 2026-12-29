@@ -45,11 +45,11 @@ Fluently is a "translate everything" platform. The value proposition is **not** 
 │          │                   │                            │
 │          ▼                   ▼                            │
 │  ┌─────────────────────────────────────┐                 │
-│  │          Service Layer              │                 │
+│  │       Domain Logic (utils/)         │                 │
 │  │                                     │                 │
-│  │  TranslationService                 │                 │
-│  │  LanguageDetectionService           │                 │
-│  │  DocumentService (future)           │                 │
+│  │  Language detection · OCR           │                 │
+│  │  PDF layout · Format renderers      │                 │
+│  │  PII detection and redaction        │                 │
 │  └───────────────┬─────────────────────┘                 │
 │                  │                                        │
 │          ┌───────┴───────┐                               │
@@ -76,10 +76,10 @@ Fluently is a "translate everything" platform. The value proposition is **not** 
 
 ### 3.1 Layered Design
 
-The backend follows a clean layered architecture to keep routers thin and logic testable:
+Routers handle HTTP and call the LLM. The logic that needs neither lives in `utils/`, where it can be tested on its own:
 
 ```
-routers/          → HTTP concerns only (validation, status codes, response shaping)
+routers/          → Validation, status codes, translation prompts and LLM calls
   ├── translate.py    → /translate/, /translate/image, /translate/document
   ├── pii.py          → /pii/detect, /pii/redact
   └── health.py
@@ -98,7 +98,7 @@ dependencies.py   → FastAPI dependency injection (State, StateDep)
 main.py           → App factory, lifespan, router registration
 ```
 
-**Why a service layer?** Right now the translate router has LLM prompt construction baked in. Extracting that into services means: (a) routers stay thin, (b) services can be unit-tested without HTTP, (c) the same translation service powers text, image, and future document endpoints.
+**No service layer yet.** The translate router builds its own LLM prompts, once per endpoint. Extracting that into services (see roadmap) would mean: (a) routers stay thin, (b) services can be unit-tested without HTTP, (c) one translation service powers the text, image and document endpoints.
 
 ### 3.2 Translation Pipeline
 
@@ -109,13 +109,13 @@ Input text(s) → Language Detection → Prompt Construction → LLM Inference �
                      │                       └── Client: OpenAI-compatible API
                      │
                      ├── Model: FastText lid.176.bin
-                     └── Threshold: 0.6827 confidence → fallback to English
+                     └── Low confidence → fallback to Accept-Language, then English
 ```
 
 **Key design decisions:**
 - **OpenAI-compatible client**: The same `AsyncOpenAI` client works for both Ollama (dev) and vLLM (prod). Only `base_url` changes.
-- **Sequential inference**: Currently translates texts one at a time in a loop. Batching is a priority optimization (see roadmap).
-- **Confidence threshold**: 0.6827 (1σ) — if FastText isn't confident, default to English source.
+- **Concurrent requests**: Texts are sent to the model in parallel with `asyncio.gather`, one request each; documents go in groups of 50 blocks.
+- **Confidence thresholds**: FastText's best guess is used at 0.8 or more, or lower if it clearly beats the runner-up (0.6 at 3×, 0.4 at 5×). Otherwise the source defaults to `Accept-Language`, then English. See `detect_language()`.
 
 ### 3.3 Model Strategy
 
@@ -138,7 +138,6 @@ LLM_MODEL=translategemma:12b
 
 # FastText
 FASTTEXT_MODEL_PATH=models/fasttext/lid.176.bin
-DETECTION_CONFIDENCE_THRESHOLD=0.6827
 
 # Server
 HOST=0.0.0.0
