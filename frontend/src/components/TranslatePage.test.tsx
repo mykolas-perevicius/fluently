@@ -245,7 +245,8 @@ describe("with the scan on", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Scan for personal data first" }));
   const click = async (name: string) => {
     fireEvent.click(screen.getByRole("button", { name }));
-    await wait(1);
+    // The reply, the state it leads to, the request that follows, its reply
+    for (let i = 0; i < 4; i++) await wait(1);
   };
   /** Everything that was asked to be translated. */
   const toTranslate = (sent: ReturnType<typeof fakeBackend>) =>

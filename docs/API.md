@@ -69,6 +69,8 @@ Translate text and receive it while the model writes it. Takes the same body as 
 **Response:** `200 OK`, `text/event-stream`. Each event is one line of JSON:
 
 ```
+data: {"source": {"code": "en", "detected": true}}
+
 data: {"index": 0, "delta": "Hola"}
 
 data: {"index": 0, "delta": ", ¿cómo estás?"}
@@ -76,7 +78,9 @@ data: {"index": 0, "delta": ", ¿cómo estás?"}
 data: {"done": true}
 ```
 
-`index` says which of `contents` the piece belongs to. The translation is complete only when `done` arrives. If the model fails, before or during the translation, the last event is `{"error": "…"}` instead.
+`source` comes first, and only if you gave no `sourceLanguageCode`. `detected` is `false` if the text didn't tell; `code` is then taken from `Accept-Language`, or English.
+
+`index` says which of `contents` the piece belongs to. The translation is complete only when `done` arrives. If the model fails, before or during the translation, the last event is `{"error": "…"}` instead. It has `"incomplete": true` if the model stopped before the end, for example at its length limit.
 
 Close the connection to cancel. That stops the model too.
 
@@ -105,7 +109,7 @@ Extract and translate text from an image.
 }
 ```
 
-**Response:** `200 OK` — translated text as a string
+**Response:** `200 OK` — translated text as a string. `X-Text-Type` says how it was read. `X-Detected-Language` has the language code, if it was detected.
 ```json
 "Texto traducido de la imagen"
 ```
@@ -173,6 +177,37 @@ curl -X POST http://localhost:8000/translate/document \
 
 ---
 
+### `POST /translate/document/stream`
+
+Takes the same form as `POST /translate/document` and sends each page once it is translated.
+
+**Response:** `200 OK`, `text/event-stream`:
+
+```
+data: {"pages": 2, "source": {"code": "en", "detected": true}}
+
+data: {"page": 1, "text": "…"}
+
+data: {"page": 2, "text": "…"}
+
+data: {"done": true, "plaintext": "…", "markdown": "…", "latex": "…", "page_count": 2, "block_count": 9}
+```
+
+Pages without text are left out. Errors during the translation are an event, as in `/translate/stream`. A file that can't be read is a `400`.
+
+---
+
+### `GET /pii/status`
+
+Whether the scan may run. It gives the model the original text, so by default the model has to be on the same computer as the API.
+
+**Response:** `200 OK`
+```json
+{ "model_is_local": true, "scan_allowed": true }
+```
+
+---
+
 ### `POST /pii/detect`
 
 Detect personally identifiable information in text using a hybrid approach: regex patterns for structured PII (emails, phones, SSNs, credit cards, IP addresses) and LLM for contextual PII (names, addresses, organizations).
@@ -181,7 +216,7 @@ Detect personally identifiable information in text using a hybrid approach: rege
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `text` | `string` | Yes | Text to scan for PII. Max 50,000 characters. |
+| `text` | `string` | Yes | Text to scan for PII. Max 200,000 characters. |
 
 **Example:**
 ```json
@@ -194,13 +229,18 @@ Detect personally identifiable information in text using a hybrid approach: rege
 ```json
 {
   "entities": [
-    { "type": "PERSON_NAME", "value": "John Smith", "start": 8, "end": 18, "confidence": 0.85, "source": "llm" },
-    { "type": "EMAIL", "value": "john@example.com", "start": 22, "end": 38, "confidence": 0.95, "source": "regex" },
-    { "type": "PHONE", "value": "555-123-4567", "start": 42, "end": 54, "confidence": 0.95, "source": "regex" }
+    { "type": "PERSON_NAME", "value": "John Smith", "start": 8, "end": 18, "confidence": 0.85, "source": "llm", "uncertain": false },
+    { "type": "EMAIL", "value": "john@example.com", "start": 22, "end": 38, "confidence": 0.95, "source": "regex", "uncertain": false },
+    { "type": "PHONE", "value": "555-123-4567", "start": 42, "end": 54, "confidence": 0.95, "source": "regex", "uncertain": false }
   ],
   "degraded": false
 }
 ```
+
+`uncertain` is `true` for a finding that may be something else: a longer word that holds a name ("Annual" for "Ann"), or part of a full name on its own.
+
+**Errors:**
+- `403` — The model is on another computer and `ALLOW_REMOTE_SCAN` isn't set. Nothing was sent.
 
 `degraded` is `true` when the LLM pass was incomplete (the model failed or timed out, or part of its reply was unusable). The regex findings are still there, but names, addresses and organizations may be missing. Show this to the user before they rely on the scan.
 
@@ -225,6 +265,9 @@ Redact specified PII entities from text using a chosen strategy.
   "redaction_count": 3
 }
 ```
+
+**Errors:**
+- `422` — A finding doesn't match the text at its position, so redacting it would leave it readable
 
 ---
 

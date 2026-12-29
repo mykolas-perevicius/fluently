@@ -11,8 +11,8 @@ backend/
 │   ├── config.py         # Environment-based configuration
 │   ├── dependencies.py   # FastAPI dependency injection
 │   ├── routers/          # HTTP layer, translation prompts and LLM calls
-│   │   ├── translate.py  # POST /translate/, /translate/stream, /translate/image, /translate/document
-│   │   ├── pii.py        # POST /pii/detect, POST /pii/redact
+│   │   ├── translate.py  # POST /translate/, /translate/stream, /translate/image, /translate/document(/stream)
+│   │   ├── pii.py        # GET /pii/status, POST /pii/detect, POST /pii/redact
 │   │   └── health.py     # GET /health
 │   └── utils/            # Domain logic: OCR, PDF layout, renderers, PII
 │       └── language.py   # LanguageCode enum, LANGUAGES map, detect_language()

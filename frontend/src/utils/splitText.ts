@@ -7,8 +7,8 @@ export interface Piece {
 /** The API takes at most 5,000 characters per text. */
 const MAX_PIECE = 4000;
 
-/** A sentence that ends with the slice, a line break, or at least a space. */
-const BREAKS = [/[.!?](?=\s)|[。！？]|\n/g, /\s/g];
+/** Best at the end of a paragraph, then of a sentence or line, then of a word. */
+const BREAKS = [/\n\s*\n/g, /[.!?](?=\s)|[。！？]|\n/g, /\s/g];
 
 function findCut(text: string): number {
   const slice = text.slice(0, MAX_PIECE);

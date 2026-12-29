@@ -80,40 +80,68 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build
-        run: |
-          cp .env.example .env
-          docker compose build
+      - name: Start the app
+        uses: ./.github/actions/start-app
 
       - name: Backend image has what it needs
-        run: |
-          docker compose run --rm --no-deps -w /app/src backend /app/.venv/bin/python -c "import main"
-          docker compose run --rm --no-deps backend tesseract --list-langs
-
-      - name: Make a tiny language detection model
-        run: |
-          docker compose run --rm --no-deps backend /app/.venv/bin/python -c "
-          import fasttext
-          with open('/tmp/train.txt', 'w') as f:
-              f.write('__label__en one two three four five\n__label__fr un deux trois quatre cinq\n' * 200)
-          fasttext.train_supervised('/tmp/train.txt', lr=0.01, epoch=100, dim=10, thread=1).save_model('models/fasttext/lid.176.bin')"
-
-      - name: Start
-        run: docker compose up -d --wait
+        run: docker compose exec -T backend tesseract --list-langs
 
       - name: The page, its fonts and the PDF worker are served
         run: python3 scripts/ci/check_frontend.py http://localhost:5173
 
       - name: Text is translated, streamed and cancelled
-        run: |
-          until curl -fsS http://localhost:5173/api/health; do sleep 1; done
-          python3 scripts/ci/check_translation.py
+        run: python3 scripts/ci/check_translation.py
 
       - name: No translated text in the logs
         run: |
           docker compose logs backend frontend > logs.txt
           grep -q "/translate/stream" logs.txt
           if grep -i zanzibar logs.txt; then exit 1; fi
+
+      - name: Logs
+        if: failure()
+        run: docker compose logs
+
+  browser:
+    name: Browser (desktop + phone)
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_FILE: docker-compose.yml:scripts/ci/compose.yml
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the app
+        uses: ./.github/actions/start-app
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Playwright
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Use the app
+        working-directory: e2e
+        run: npx playwright test
+
+      - name: No private text in the logs
+        run: |
+          docker compose logs backend frontend > logs.txt
+          grep -q "/pii/detect" logs.txt
+          if grep -iE "ann.?lee|ekstr" logs.txt; then exit 1; fi
+
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: e2e/screenshots
+          retention-days: 7
 
       - name: Logs
         if: failure()

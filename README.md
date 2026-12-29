@@ -28,9 +28,9 @@ Your text stays on the computers you run it on. No per-character billing. No acc
 | **Text translation** | ✅ | Batch translate up to 50 strings per request with auto language detection |
 | **Image translation** | ✅ | Extract + translate text from images via OCR and handwriting vision AI |
 | **Document translation** | ✅ | PDF layout extraction with formatted output in Plain, Markdown, and LaTeX |
-| **PII detection & redaction** | ✅ | Hybrid regex + AI detection with mask, asterisk, or synthetic redaction |
+| **PII detection & redaction** | ✅ | For text and documents: hybrid regex + AI detection with mask, asterisk, or synthetic redaction |
 | **Language detection** | ✅ | FastText-based auto-detection across 176 languages |
-| **Streaming** | ✅ | Text translations appear as the model writes them, and can be stopped |
+| **Streaming** | ✅ | Text and document translations appear as they are made, and can be stopped |
 
 ---
 
@@ -173,6 +173,8 @@ cd frontend && npm run dev
 | `POST` | `/translate/stream` | Translate text, sent as server-sent events while the model writes |
 | `POST` | `/translate/image` | Extract and translate text from an image |
 | `POST` | `/translate/document` | Translate a PDF with layout-aware formatting (Plain, Markdown, LaTeX) |
+| `POST` | `/translate/document/stream` | The same, sent page by page as server-sent events |
+| `GET`  | `/pii/status` | Whether the scan may run, and if the model is on this computer |
 | `POST` | `/pii/detect` | Detect PII using hybrid regex + LLM |
 | `POST` | `/pii/redact` | Redact PII with mask, asterisk, or synthetic strategy |
 | `GET`  | `/health` | Liveness check |
@@ -209,6 +211,7 @@ fluently/
 │       └── types/              shared TypeScript interfaces
 │
 ├── docs/                   ← Architecture, API reference, roadmap
+├── e2e/                    ← Browser tests against the containers (run in CI)
 ├── scripts/                ← Dev runner, test materials, Playwright walkthrough
 ├── Makefile                ← make setup · make dev · make test · make lint
 ├── docker-compose.yml
@@ -224,7 +227,18 @@ fluently/
 - **What is kept.** No accounts, database or history. Large uploads and images pass through temporary files, which are deleted after the request.
 - **What is logged.** Request paths and the types of errors, not the text you submit or its translation. `OPENAI_LOG=debug` changes that: it makes the model client log every prompt.
 - **What is downloaded.** Packages and models, during setup. After that the app works offline and loads its fonts from its own server. One exception: the API docs page at `/docs` loads Swagger UI from a CDN.
-- **What PII redaction covers.** Plain-text document translation, for the findings you leave ticked. "Translate with Formatting", text and image translation send the original to the model.
+- **What the scan for personal data covers.** Text and plain-text document translation, when you switch it on. The model then translates only the text you approved. "Translate with Formatting" and image translation always send the original.
+- **What the scan reads.** The original text. Fixed patterns look for things like e-mail addresses and phone numbers, and the AI model at `LLM_BASE_URL` looks for names and addresses. So the scan runs only if that model is on this computer: `localhost`, `host.docker.internal`, or the `ollama` service in Docker Compose. Any other address is refused unless you set `ALLOW_REMOTE_SCAN=true`, and then your original text goes there.
+
+### What the scan can miss
+
+Look at the text yourself if it matters. The scan is a help, not a guarantee.
+
+- A name that the model doesn't notice, or that the text tells it to ignore. Once it has named someone, every spelling of that name is looked up: capitals, accents, line breaks, look-alike letters.
+- Nicknames, initials, and descriptions such as "my neighbour the dentist".
+- Names of one or two letters inside a longer word, and three-letter names there in other capitals ("annsmith" when only "Ann" was found).
+- Text in pictures, and names that a PDF stores in an odd order, for example across two columns.
+- Asterisks are as many as the characters they replace, so they tell how long a name is.
 
 ---
 
@@ -233,7 +247,7 @@ fluently/
 ### Text Translation
 
 ```
-User types → debounce 500ms → POST /translate/stream → show each piece as it arrives
+User types → debounce 500ms (or, with the scan on: scan → review → redact) → POST /translate/stream → show each piece as it arrives
   → If streaming fails: POST /translate/ → display result
 ```
 
@@ -245,13 +259,20 @@ User drops image → base64 encode → POST /translate/image
   → Translate extracted text → display
 ```
 
-### Document Translation (PDF)
+### Document Translation
 
 ```
-User uploads PDF → POST /translate/document (multipart)
+Plain: text is taken out in the browser → split into pieces of up to 4,000 characters
+  → POST /translate/stream → shown as it arrives
+```
+
+### Document Translation with Formatting (PDF)
+
+```
+User uploads PDF → POST /translate/document/stream (multipart)
   → PyMuPDF extracts structured blocks (headings, paragraphs, lists, tables)
   → Font-size histogram classifies headings vs body text
-  → Blocks batched (groups of 50) → translated via asyncio.gather
+  → Translated page by page, up to 50 blocks at a time → each page is shown when it is done
   → Three renderers produce plaintext / markdown / LaTeX
   → Frontend shows format tabs with download buttons
 ```
@@ -260,7 +281,8 @@ User uploads PDF → POST /translate/document (multipart)
 
 ```
 User enables PII toggle → POST /pii/detect
-  → Regex pass: emails, phones, SSNs, credit cards, IPs
+  → Refused if the model is on another computer (see Privacy)
+  → Regex pass: emails, phones, SSNs, credit cards, IBANs, IPs
   → LLM pass: names, addresses, organizations (in parallel)
   → User reviews & confirms entities → POST /pii/redact
   → Redacted text fed into translation pipeline

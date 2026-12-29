@@ -244,7 +244,7 @@ startxref
     await test.step('Scene 4: PII Detection', async () => {
       try {
         // 1. Look for the PII toggle and click it
-        const piiToggleLabel = page.locator('text=Scan for PII before translating');
+        const piiToggleLabel = page.locator('text=Scan for personal data first');
         if (await piiToggleLabel.isVisible({ timeout: 3000 })) {
           // The toggle is the sibling div inside the same <label>
           // Click the toggle track (the round div element before the text)
@@ -255,8 +255,8 @@ startxref
           // 2. Screenshot: PII toggle enabled
           await snap(page, '08-pii-toggle-enabled.png');
 
-          // 3. Click the "Scan PII & Translate" button
-          const scanBtn = page.locator('button:has-text("Scan PII & Translate")');
+          // 3. Click the "Scan & Translate" button
+          const scanBtn = page.locator('button:has-text("Scan & Translate")');
           if (await scanBtn.isVisible({ timeout: 2000 })) {
             await scanBtn.click();
 
@@ -323,7 +323,7 @@ startxref
         }
 
         // 2. Make sure PII toggle is OFF
-        const piiToggleLabel = page.locator('text=Scan for PII before translating');
+        const piiToggleLabel = page.locator('text=Scan for personal data first');
         if (await piiToggleLabel.isVisible({ timeout: 2000 })) {
           // Check if the toggle is currently ON (has bg-accent-cyan class)
           const toggleTrack = piiToggleLabel.locator('..').locator('div').first();

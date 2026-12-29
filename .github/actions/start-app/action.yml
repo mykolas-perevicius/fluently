@@ -1,0 +1,26 @@
+name: Start the app
+description: Builds and starts the real compose file with a stand-in for Ollama. Needs COMPOSE_FILE.
+
+runs:
+  using: composite
+  steps:
+    - name: Build
+      shell: bash
+      run: |
+        cp .env.example .env
+        docker compose build
+
+    - name: Make a tiny language detection model
+      shell: bash
+      run: |
+        docker compose run --rm --no-deps backend /app/.venv/bin/python -c "
+        import fasttext
+        with open('/tmp/train.txt', 'w') as f:
+            f.write('__label__en one two three four five\n__label__fr un deux trois quatre cinq\n' * 200)
+        fasttext.train_supervised('/tmp/train.txt', lr=0.01, epoch=100, dim=10, thread=1).save_model('models/fasttext/lid.176.bin')"
+
+    - name: Start
+      shell: bash
+      run: |
+        docker compose up -d --wait
+        timeout 60 bash -c 'until curl -fsS http://localhost:5173/api/health; do sleep 1; done'

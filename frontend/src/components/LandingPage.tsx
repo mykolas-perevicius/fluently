@@ -626,7 +626,7 @@ export function LandingPage({ onEnterApp }: LandingPageProps) {
                 {[
                   { label: "No account required", desc: "Open the app and start translating. That's it." },
                   { label: "Works offline", desc: "Once the models are downloaded, translation works in airplane mode. Fluently contacts no outside service." },
-                  { label: "Built-in PII redaction", desc: "Find emails, phone numbers, names, and addresses in a document, and mask the ones you choose before it is translated." },
+                  { label: "Built-in PII redaction", desc: "Find emails, phone numbers, names, and addresses in a text or document, and mask the ones you choose before it is translated." },
                   { label: "No history", desc: "Fluently doesn't save your translations. Close the tab and they're gone." },
                   { label: "Public code", desc: "The source is on GitHub. Read every line and check these claims." },
                 ].map((item) => (

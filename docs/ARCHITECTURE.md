@@ -80,8 +80,8 @@ Routers handle HTTP and call the LLM. The logic that needs neither lives in `uti
 
 ```
 routers/          → Validation, status codes, translation prompts and LLM calls
-  ├── translate.py    → /translate/, /translate/stream, /translate/image, /translate/document
-  ├── pii.py          → /pii/detect, /pii/redact
+  ├── translate.py    → /translate/, /translate/stream, /translate/image, /translate/document, /translate/document/stream
+  ├── pii.py          → /pii/status, /pii/detect, /pii/redact
   └── health.py
 
 utils/            → Pure utilities and domain logic
@@ -89,6 +89,8 @@ utils/            → Pure utilities and domain logic
   ├── classifier.py     → Image text type classification (printed/handwritten)
   ├── ocr.py            → Tesseract OCR extraction
   ├── image.py          → Image processing (resize, format)
+  ├── llm.py            → Model client, and whether the model is on this computer
+  ├── fold.py           → Finds a name in every spelling (case, accents, line breaks, look-alikes)
   ├── pdf_layout.py     → PyMuPDF layout extraction (headings, tables, lists)
   ├── format_renderers.py → Plaintext, Markdown, LaTeX renderers
   ├── pii_detector.py   → Hybrid PII detection (regex + LLM)
@@ -114,7 +116,7 @@ Input text(s) → Language Detection → Prompt Construction → LLM Inference �
 
 **Key design decisions:**
 - **OpenAI-compatible client**: The same `AsyncOpenAI` client works for both Ollama (dev) and vLLM (prod). Only `base_url` changes.
-- **Concurrent requests**: Texts are sent to the model in parallel with `asyncio.gather`, one request each; documents go in groups of 50 blocks.
+- **Concurrent requests**: Texts are sent to the model in parallel with `asyncio.gather`, one request each; documents go page by page, up to 50 blocks at a time.
 - **Confidence thresholds**: FastText's best guess is used at 0.8 or more, or lower if it clearly beats the runner-up (0.6 at 3×, 0.4 at 5×). Otherwise the source defaults to `Accept-Language`, then English. See `detect_language()`.
 
 ### 3.3 Model Strategy
@@ -200,10 +202,10 @@ The frontend API client should be a thin, typed wrapper:
 ```typescript
 // services/api.ts — actual shape
 translateText(contents, targetLang, sourceLang?, signal?) → Promise<string[]>
-streamTranslation(text, targetLang, sourceLang, onDelta, signal?) → Promise<void>
+streamTranslation(pieces, targetLang, sourceLang, { onSource, onProgress }, signal?) → Promise<void>
+translatePieces(pieces, targetLang, sourceLang?, signal?) → Promise<string>
 translateImage(imageBase64, targetLang, sourceLang?) → Promise<{ text, textType }>
-translateDocument(chunks, targetLang, sourceLang?, onProgress?, signal?) → Promise<string[]>
-translateDocumentFormatted(file, targetLang, sourceLang?, signal?) → Promise<{ plaintext, markdown, latex, pageCount, blockCount }>
+translateDocumentFormatted(file, targetLang, sourceLang, { onSource, onProgress }, signal?) → Promise<{ plaintext, markdown, latex, pageCount, blockCount }>
 detectPII(text) → Promise<{ entities: PIIEntity[], degraded: boolean }>
 redactPII(text, entities, strategy) → Promise<{ redacted_text, redaction_count }>
 ```
@@ -228,10 +230,10 @@ User drops image → encode base64 → POST /translate/image → display extract
 ### 5.3 PDF Document Translation (live)
 
 ```
-User uploads PDF → POST /translate/document (multipart)
+User uploads PDF → POST /translate/document/stream (multipart)
   → PyMuPDF extracts structured blocks (headings, paragraphs, lists, tables)
   → Font-size histogram classifies headings vs body text
-  → Blocks batched (groups of 50) → translated via asyncio.gather
+  → Translated page by page, up to 50 blocks at a time; each page is sent when it is done
   → Three renderers produce plaintext / markdown / latex
   → JSON response with all three formats + metadata
 Frontend shows format tabs: [Plain] [Markdown] [LaTeX] with download buttons
@@ -241,16 +243,18 @@ Frontend shows format tabs: [Plain] [Markdown] [LaTeX] with download buttons
 
 ```
 User enables PII toggle → POST /pii/detect sends extracted text
-  → Regex pass: emails, phones, SSNs, credit cards, IPs (confidence: 0.95)
+  → 403 if the model is on another computer and ALLOW_REMOTE_SCAN isn't set
+  → Regex pass: emails, phones, SSNs, credit cards, IBANs, IPs (confidence: 0.95)
   → LLM pass: names, addresses, organizations (parallel with regex, long text in overlapping chunks)
   → Response is marked `degraded` if any of the LLM pass failed; the frontend warns before translating
+  → Every spelling of each finding is looked up in the whole text (utils/fold.py)
   → Merge overlapping findings, so everything any of them covers is redacted
   → Frontend highlights entities, user confirms which to redact
   → POST /pii/redact applies chosen strategy (mask/asterisk/synthetic)
   → Redacted text fed into translation pipeline
 ```
 
-### 5.5 Streaming (live, text only)
+### 5.5 Streaming (live, text and documents)
 
 ```
 POST /translate/stream → SSE: {"index": 0, "delta": "Hola"} … {"done": true}
@@ -259,7 +263,9 @@ POST /translate/stream → SSE: {"index": 0, "delta": "Hola"} … {"done": true}
 - The model is called after the reply has begun, because Starlette only notices that a client is gone from then on. A model failure is therefore an `{"error": …}` event, not a status code.
 - When the browser aborts the request (new text, cleared text, Stop), the generator is cancelled and closes its connection to the model, which makes Ollama stop generating.
 - `X-Accel-Buffering: no` keeps nginx from holding the pieces back.
-- Documents and images don't stream yet.
+- Plain documents use the same endpoint, with one entry in `contents` per piece. PDFs with formatting use `/translate/document/stream`.
+- `response.incomplete` from the model is an error with `"incomplete": true`. The frontend keeps what has arrived and says that it isn't all.
+- Images don't stream yet.
 
 ---
 
