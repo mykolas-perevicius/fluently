@@ -54,10 +54,11 @@ Translate an array of text strings.
 ```
 
 **Errors:**
-- `400` — Unsupported language code
-- `422` — Validation error
-- `500` — Translation failed
+- `422` — Validation error, including an unsupported language code
+- `502` — The translation model reported an error, or isn't installed
 - `503` — The translation model can't be reached
+
+A `422` lists what was wrong and where. It does not repeat the submitted text.
 
 ---
 
@@ -87,9 +88,8 @@ Extract and translate text from an image.
 ```
 
 **Errors:**
-- `400` — Unsupported language code
-- `422` — Invalid image format or encoding
-- `500` — Processing failed
+- `422` — Invalid image format or encoding, or an unsupported language code
+- `502` — The translation model reported an error, or isn't installed
 - `503` — The translation model can't be reached
 
 ---
@@ -145,7 +145,7 @@ curl -X POST http://localhost:8000/translate/document \
 
 **Errors:**
 - `400` — Not a PDF, file too large, too many pages, no text found, or unsupported language
-- `500` — Processing failed
+- `502` — The translation model reported an error, or isn't installed
 - `503` — The translation model can't be reached
 
 ---

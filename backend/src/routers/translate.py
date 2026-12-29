@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import textwrap
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
@@ -12,7 +11,7 @@ from openai.types.responses import (
 from pydantic import Base64Bytes, BaseModel, Field, field_validator
 
 import config
-from dependencies import DefaultLanguageDep, StateDep
+from dependencies import DefaultLanguageDep, State, StateDep
 from utils.classifier import TextType, classify_text_type
 from utils.format_renderers import render_latex, render_markdown, render_plaintext
 from utils.image import ImageProcessor
@@ -55,6 +54,27 @@ class TranslationRequest(BaseModel):
     )
 
 
+def _translation_prompt(source_code: LanguageCode, target_code: LanguageCode) -> str:
+    """What to put before a text. Gemma has no system messages, so it's one input."""
+    source_lang = LANGUAGES[source_code]
+    target_lang = LANGUAGES[target_code]
+    return (
+        f"You are a professional {source_lang} ({source_code}) to {target_lang} ({target_code}) translator. "
+        f"Your goal is to accurately convey the meaning and nuances of the original {source_lang} text, ensuring strict fidelity to the original tone (including slang or profanity), while adhering to {target_lang} grammar and vocabulary.\n"
+        f"Produce only the {target_lang} translation, without any additional explanations or commentary. Please translate the following {source_lang} text into {target_lang}:\n"
+        "\n\n"
+    )
+
+
+def _prompt_for(
+    body: TranslationRequest, state: State, default_language: LanguageCode
+) -> str:
+    source_code = body.sourceLanguageCode or detect_language(
+        state.lid_model, body.contents, default=default_language
+    )
+    return _translation_prompt(source_code, body.targetLanguageCode)
+
+
 @router.post(
     "/",
     summary="Translate Text",
@@ -67,47 +87,14 @@ class TranslationRequest(BaseModel):
                 "application/json": {"example": ["Hola mundo", "¿Cómo estás?"]}
             },
         },
-        400: {"description": "Unsupported source or target language code."},
-        500: {"description": "Internal server error during translation."},
+        502: {"description": "The translation model reported an error."},
         503: {"description": "The translation model can't be reached."},
     },
 )
 async def translate(
     body: TranslationRequest, state: StateDep, default_language: DefaultLanguageDep
 ) -> list[str]:
-    target_code = body.targetLanguageCode
-    target_lang = LANGUAGES.get(target_code)
-
-    detected_lang = detect_language(
-        state.lid_model,
-        body.contents,
-        default=default_language,
-    )
-
-    source_code = body.sourceLanguageCode or detected_lang
-    source_lang = LANGUAGES.get(LanguageCode(source_code))
-
-    if not source_lang:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported source language code: {source_code}",
-        )
-
-    if not target_lang:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported target language code: {target_code}",
-        )
-
-    # Gemma doesn't use system messages, so we just pass the text as input.
-    prompt = textwrap.dedent(
-        (
-            f"You are a professional {source_lang} ({source_code}) to {target_lang} ({target_code}) translator. "
-            f"Your goal is to accurately convey the meaning and nuances of the original {source_lang} text, ensuring strict fidelity to the original tone (including slang or profanity), while adhering to {target_lang} grammar and vocabulary.\n"
-            f"Produce only the {target_lang} translation, without any additional explanations or commentary. Please translate the following {source_lang} text into {target_lang}:\n"
-            "\n\n"
-        )
-    )
+    prompt = _prompt_for(body, state, default_language)
 
     responses = await asyncio.gather(
         *(
@@ -188,7 +175,7 @@ class ImageTranslationRequest(BaseModel):
     responses={
         400: {"description": "Unsupported source or target language code."},
         422: {"description": "Invalid image format or encoding."},
-        500: {"description": "Internal server error during processing."},
+        502: {"description": "The translation model reported an error."},
         503: {"description": "The translation model can't be reached."},
     },
 )
@@ -220,14 +207,7 @@ async def translate_image(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)
         ) from e
 
-    # Build the text translation prompt (reused across pipelines)
-    def _text_prompt() -> str:
-        return textwrap.dedent(
-            f"You are a professional {source_lang} ({source_code}) to {target_lang} ({target_code}) translator. "
-            f"Your goal is to accurately convey the meaning and nuances of the original {source_lang} text, ensuring strict fidelity to the original tone (including slang or profanity), while adhering to {target_lang} grammar and vocabulary.\n"
-            f"Produce only the {target_lang} translation, without any additional explanations or commentary. Please translate the following {source_lang} text into {target_lang}:\n"
-            "\n\n"
-        )
+    text_prompt = _translation_prompt(source_code, target_code)
 
     # If vision model is NOT available, skip classification entirely
     # and always use OCR + 12b pipeline
@@ -270,7 +250,7 @@ async def translate_image(
 
         response = await state.translation_model.responses.create(
             model=config.LLM_MODEL,
-            input=_text_prompt() + extracted_text,
+            input=text_prompt + extracted_text,
             top_p=0.9,
             temperature=0.1,
         )
@@ -299,7 +279,7 @@ async def translate_image(
         else:
             response = await state.translation_model.responses.create(
                 model=config.LLM_MODEL,
-                input=_text_prompt() + extracted_text,
+                input=text_prompt + extracted_text,
                 top_p=0.9,
                 temperature=0.1,
             )
@@ -381,7 +361,7 @@ class DocumentTranslationResponse(BaseModel):
     response_model=DocumentTranslationResponse,
     responses={
         400: {"description": "Invalid file type, file too large, or too many pages."},
-        500: {"description": "Internal server error during processing."},
+        502: {"description": "The translation model reported an error."},
         503: {"description": "The translation model can't be reached."},
     },
 )
@@ -461,13 +441,7 @@ async def translate_document(
             detail=f"Unsupported source language code: {source_code}",
         )
 
-    # Build translation prompt (same as existing endpoint)
-    prompt = textwrap.dedent(
-        f"You are a professional {source_lang} ({source_code}) to {target_lang} ({target_code}) translator. "
-        f"Your goal is to accurately convey the meaning and nuances of the original {source_lang} text, ensuring strict fidelity to the original tone (including slang or profanity), while adhering to {target_lang} grammar and vocabulary.\n"
-        f"Produce only the {target_lang} translation, without any additional explanations or commentary. Please translate the following {source_lang} text into {target_lang}:\n"
-        "\n\n"
-    )
+    prompt = _translation_prompt(source_code, target_code)
 
     # Batch translate all blocks
     block_texts = [b.text for b in layout.blocks]
