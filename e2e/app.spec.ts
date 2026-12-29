@@ -10,11 +10,11 @@ async function prompts(kind: "scan" | "translate"): Promise<string[]> {
 }
 
 const noSidewaysScroll = async (page: Page) => {
-  const { content, screen } = await page.evaluate(() => ({
-    content: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
-    screen: window.innerWidth,
-  }));
-  expect(content, "the page scrolls sideways").toBeLessThanOrEqual(screen);
+  const width = await page.evaluate(() =>
+    // A phone zooms out to fit what is too wide, so innerWidth grows as well
+    Math.max(document.documentElement.scrollWidth, document.body.scrollWidth, window.innerWidth),
+  );
+  expect(width, "the page scrolls sideways").toBeLessThanOrEqual(page.viewportSize()!.width);
 };
 
 const test = base.extend<{ snap: (name: string) => Promise<void> }>({

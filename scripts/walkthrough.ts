@@ -246,10 +246,7 @@ startxref
         // 1. Look for the PII toggle and click it
         const piiToggleLabel = page.locator('text=Scan for personal data first');
         if (await piiToggleLabel.isVisible({ timeout: 3000 })) {
-          // The toggle is the sibling div inside the same <label>
-          // Click the toggle track (the round div element before the text)
-          const toggleTrack = piiToggleLabel.locator('..').locator('div').first();
-          await toggleTrack.click();
+          await piiToggleLabel.click();
           await settle(page, 500);
 
           // 2. Screenshot: PII toggle enabled
@@ -261,9 +258,9 @@ startxref
             await scanBtn.click();
 
             // 4. Wait for PII detection to complete
-            //    Look for either "PII Detected" heading or the scanning spinner to disappear
+            //    Look for either "Personal data found" heading or the scanning spinner to disappear
             try {
-              await page.locator('text=PII Detected').waitFor({
+              await page.locator('text=Personal data found').waitFor({
                 state: 'visible',
                 timeout: 30_000,
               });

@@ -302,7 +302,7 @@ export function LandingPage({ onEnterApp }: LandingPageProps) {
   return (
     <div className="min-h-screen bg-landing-bg text-white overflow-hidden">
       {/* ── Ambient Background ─────────────────────────────── */}
-      <div className="fixed inset-0 pointer-events-none z-0">
+      <div className="fixed inset-0 overflow-hidden pointer-events-none z-0">
         <div className="absolute w-[700px] h-[700px] rounded-full opacity-[0.06] animate-float-slow"
           style={{ top: "-15%", left: "-10%", background: "radial-gradient(circle, #06b6d4, transparent 70%)" }} />
         <div className="absolute w-[550px] h-[550px] rounded-full opacity-[0.04] animate-float-slow-alt"

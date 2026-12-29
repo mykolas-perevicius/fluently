@@ -342,10 +342,9 @@ describe("with the scan on", () => {
   });
 
   test("after Stop, scanning the same text translates it again", async () => {
-    const stream = eventStream();
     const sent = fakeBackend({
       "/pii/detect": () => ({ entities: [], degraded: false }),
-      "/translate/stream": () => stream.response,
+      "/translate/stream": () => eventStream().response,
     });
     turnOnScan();
     type("Hello");
